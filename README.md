@@ -37,6 +37,7 @@ npm install
 npm run dev
 
 # Backend API (requires backend/.env with MONGODB_URI and JWT_SECRET >= 32 chars)
+# Defaults to PORT=5001 locally (avoids macOS AirPlay Receiver on port 5000); Render sets PORT in production
 cd backend
 npm install
 npm run dev
