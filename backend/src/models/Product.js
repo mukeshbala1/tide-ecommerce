@@ -3,8 +3,10 @@ import mongoose from 'mongoose';
 export const PRODUCT_CATEGORIES = Object.freeze([
   'Headphones',
   'Earbuds',
+  'Smartwatches',
   'Speakers',
   'Accessories',
+  'Backpacks',
 ]);
 
 const productImageSchema = new mongoose.Schema(
@@ -59,7 +61,8 @@ const productSchema = new mongoose.Schema(
       required: [true, 'Product category is required'],
       enum: {
         values: PRODUCT_CATEGORIES,
-        message: 'Category must be one of: Headphones, Earbuds, Speakers, Accessories',
+        message:
+          'Category must be one of: Headphones, Earbuds, Smartwatches, Speakers, Accessories, Backpacks',
       },
       index: true,
     },

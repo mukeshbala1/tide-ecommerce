@@ -1,6 +1,6 @@
 # TIDE — Role-Based E-Commerce Platform
 
-> Built for the Full Stack Developer Internship Technical Assessment. Currently at **Phase 3 (Product CRUD, Ownership Enforcement, Search/Filters & Cloudinary Integration)**.
+> Built for the Full Stack Developer Internship Technical Assessment. Currently at **Phase 4 (Premium Storefront, Authentication UI, Product Listing, Details, Search & Filters)**.
 
 ## Tech Stack
 
@@ -68,8 +68,8 @@ npm run seed:demo
 
 - [x] **Phase 1:** Workspace setup, assessment PDF analysis, architecture, GitHub init & Ocean Teal design system
 - [x] **Phase 2:** MongoDB schemas (integer paise), Express security, JWT/bcrypt authentication, live-DB RBAC & automated tests *(PR #1 merged: `f8bbe51`)*
-- [x] **Phase 3:** Product CRUD, soft deletion, ownership & image-asset enforcement, search/filter/sort/pagination, signed Cloudinary uploads, reusable Product Management UI & 0-vuln audit
-- [ ] **Phase 4:** Storefront, product pages, search & filters
+- [x] **Phase 3:** Product CRUD, soft deletion, ownership & image-asset enforcement, search/filter/sort/pagination, signed Cloudinary uploads, reusable Product Management UI & 0-vuln audit *(PR #2 merged: `9a322be`)*
+- [x] **Phase 4:** Premium Ocean Teal storefront (`Home`, `Products`, `Product Details`, `Login`, `Register`, `Profile`, role-protected `Manage Products`), URL-synced search/filters, 12 original Cloudinary-backed demo products across 6 categories, responsive verification & screenshots
 - [ ] **Phase 5:** Wishlist & cart
 - [ ] **Phase 6:** Razorpay checkout, payment verification & order management
 - [ ] **Phase 7:** Admin & Sales Person dashboards

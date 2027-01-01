@@ -31,7 +31,7 @@ export default {
       },
       /* Rule 3 — Responsive Type Scale using clamp() */
       fontSize: {
-        hero: ['clamp(3rem, 5vw, 4.5rem)', { lineHeight: '1.06', letterSpacing: '-0.03em', fontWeight: '700' }],
+        hero: ['clamp(2.25rem, 5.2vw, 4.5rem)', { lineHeight: '1.08', letterSpacing: '-0.03em', fontWeight: '700' }],
         page: ['clamp(2rem, 3.2vw, 2.5rem)', { lineHeight: '1.15', letterSpacing: '-0.025em', fontWeight: '700' }],
         section: ['clamp(1.5rem, 2.4vw, 2rem)', { lineHeight: '1.2', letterSpacing: '-0.02em', fontWeight: '600' }],
         card: ['clamp(1.125rem, 1.4vw, 1.25rem)', { lineHeight: '1.35', letterSpacing: '-0.015em', fontWeight: '600' }],

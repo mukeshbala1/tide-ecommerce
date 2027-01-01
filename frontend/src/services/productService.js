@@ -3,8 +3,10 @@ import { apiRequest } from './api';
 export const PRODUCT_CATEGORIES = [
   'Headphones',
   'Earbuds',
+  'Smartwatches',
   'Speakers',
   'Accessories',
+  'Backpacks',
 ];
 
 /**

@@ -80,7 +80,7 @@ tide-ecommerce/
 - `name`: String, required, trimmed (2–140 chars)
 - `slug`: String, required, unique, lowercase URL-safe
 - `description`: String, required (10–3000 chars)
-- `category`: Enum `['Headphones', 'Earbuds', 'Speakers', 'Accessories']`, indexed
+- `category`: Enum `['Headphones', 'Earbuds', 'Smartwatches', 'Speakers', 'Accessories', 'Backpacks']`, indexed
 - `pricePaise`: Integer, required, min `0`, indexed (virtual `priceRupees`)
 - `stock`: Integer, required, min `0`, default `0`
 - `images`: Array (max 8) of `{ url: String (http/https), publicId: String, alt: String }`
@@ -148,7 +148,7 @@ tide-ecommerce/
 - `GET /api/users/:userId` — Auth: resource owner or `admin` (`400` on invalid ObjectId)
 - `GET /api/products` — Public; active catalog only. Query params:
   - `q` (safe escaped regex keyword across `name`, `description`, `category`)
-  - `category` (`Headphones` | `Earbuds` | `Speakers` | `Accessories`)
+  - `category` (`Headphones` | `Earbuds` | `Smartwatches` | `Speakers` | `Accessories` | `Backpacks`)
   - `minPrice`, `maxPrice` (**INR rupees** — converted server-side via `Math.round(val * 100)` to integer `pricePaise`)
   - `featured` (`true` | `false`), `inStock` (`true` | `false`)
   - `sort` (`newest` | `price_asc` | `price_desc` | `name_asc` | `name_desc`)
