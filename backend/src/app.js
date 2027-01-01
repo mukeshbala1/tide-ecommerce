@@ -5,6 +5,8 @@ import morgan from 'morgan';
 import { createErrorHandler, notFoundHandler } from './middleware/errorHandler.js';
 import { createAuthRouter } from './routes/authRoutes.js';
 import { createHealthRouter } from './routes/healthRoutes.js';
+import { createProductRouter } from './routes/productRoutes.js';
+import { createUploadRouter } from './routes/uploadRoutes.js';
 import { createUserRouter } from './routes/userRoutes.js';
 
 /**
@@ -49,9 +51,11 @@ export function createApp(config) {
   // Public health & readiness routes
   app.use('/api/health', createHealthRouter());
 
-  // Authentication & user-access routes
+  // Authentication, user-access, product catalog & upload routes
   app.use('/api/auth', createAuthRouter(config));
   app.use('/api/users', createUserRouter(config));
+  app.use('/api/products', createProductRouter(config));
+  app.use('/api/uploads', createUploadRouter(config));
 
   // 404 and centralized error handling
   app.use(notFoundHandler);

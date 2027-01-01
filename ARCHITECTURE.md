@@ -127,12 +127,18 @@ tide-ecommerce/
 | `GET /api/auth/me` | Own | Own | Own | `401` |
 | `GET /api/users` | `403` | `403` | Allow | `401` |
 | `GET /api/users/:userId` | Own only (`403` others) | Own only (`403` others) | Any | `401` |
+| `GET /api/products`, `GET /api/products/:id` | Active only | Active only | Active only | Active only |
+| `GET /api/products/mine/list` | `403` | Own products | All (incl. inactive) | `401` |
+| `POST /api/products` | `403` | Own (`featured` blocked) | Any (`featured` allowed) | `401` |
+| `PATCH /api/products/:id` | `403` | Own only (`403` others) | Any (`featured`/`isActive`) | `401` |
+| `DELETE /api/products/:id` (soft delete) | `403` | Own only (`403` others) | Any | `401` |
+| `POST /api/uploads/cloudinary-signature` | `403` | Allow (owner-scoped ID) | Allow | `401` |
 | Sales-gated middleware (`authorizeRoles('sales','admin')`) | `403` | Allow | Allow | `401` |
 | Product ownership middleware (`requireProductOwnership`) | `403` | Own only (`403` others) | Any | `401` |
 
 ## 6. REST API Contract
 
-### Implemented (Phase 2)
+### Implemented (Phases 2 & 3)
 - `GET /api/health` — Liveness probe
 - `GET /api/health/ready` — MongoDB readiness probe (`200` connected, `503` disconnected)
 - `POST /api/auth/register` — Public; creates `'user'` role only (`403` on role escalation, `409` on duplicate email)
@@ -140,8 +146,28 @@ tide-ecommerce/
 - `GET /api/auth/me` — Auth required; returns live user profile without `passwordHash`
 - `GET /api/users` — Auth: `admin` only; lists safe user profiles
 - `GET /api/users/:userId` — Auth: resource owner or `admin` (`400` on invalid ObjectId)
+- `GET /api/products` — Public; active catalog only. Query params:
+  - `q` (safe escaped regex keyword across `name`, `description`, `category`)
+  - `category` (`Headphones` | `Earbuds` | `Speakers` | `Accessories`)
+  - `minPrice`, `maxPrice` (**INR rupees** — converted server-side via `Math.round(val * 100)` to integer `pricePaise`)
+  - `featured` (`true` | `false`), `inStock` (`true` | `false`)
+  - `sort` (`newest` | `price_asc` | `price_desc` | `name_asc` | `name_desc`)
+  - `page` (default `1`), `limit` (default `12`, max `50`)
+- `GET /api/products/mine/list` — Auth: `sales` (owned products) | `admin` (all products, optional `includeInactive`)
+- `GET /api/products/:id` — Public; active product detail only (`404` for inactive/missing)
+- `POST /api/products` — Auth: `sales` | `admin`; body uses integer `pricePaise`, assigns `owner` from JWT, validates Cloudinary image ownership
+- `PATCH /api/products/:id` — Auth: `admin` (any) | `sales` (owned only); protects `featured` & `isActive` for admin
+- `DELETE /api/products/:id` — Auth: `admin` (any) | `sales` (owned only); soft-deletes (`isActive: false`) to preserve historical orders
+- `POST /api/uploads/cloudinary-signature` — Auth: `sales` | `admin`; returns short-lived signed parameters (`overwrite: false`, unique owner-scoped `publicId`, JPEG/PNG/WebP, max `5 MB`, max `8` images/product). Raw files upload directly from browser → Cloudinary; `CLOUDINARY_API_SECRET` never leaves the backend.
 
-### Planned (Phases 3–7)
+### Cloudinary Upload Architecture
+1. Browser validates MIME (`image/jpeg`, `image/png`, `image/webp`) and file size (≤ 5 MB).
+2. Frontend calls `POST /api/uploads/cloudinary-signature` with `{ fileName, mimeType, fileSize }`.
+3. Backend verifies role (`admin` | `sales`), generates unique `public_id = <uploadFolder>/<userId>/<uuid>`, signs `{ allowed_formats, overwrite: false, public_id, timestamp }` with `cloudinary.utils.api_sign_request`, and returns `{ cloudName, apiKey, timestamp, signature, publicId, uploadUrl }`.
+4. Browser uploads directly to Cloudinary via `XMLHttpRequest` (tracking real upload progress %).
+5. When creating/updating a product, the backend verifies HTTPS scheme, configured `res.cloudinary.com/<cloudName>/image/upload/` host, and `publicId` ownership prefix before storing `{ url, publicId, alt }` in MongoDB.
+
+### Planned (Phases 4–7)
 
 ### Products (`/api/products`)
 - `GET /api/products` — Public; supports `q`, `category`, `minPrice`, `maxPrice`, `featured`, `sort`, `page`, `limit`

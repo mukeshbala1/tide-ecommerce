@@ -183,7 +183,8 @@ const orderSchema = new mongoose.Schema(
 );
 
 // Keep line totals and order totals strictly consistent before validation.
-orderSchema.pre('validate', function enforceOrderTotals(next) {
+// Uses synchronous throw instead of callback `next` for Mongoose 8 & 9 compatibility.
+orderSchema.pre('validate', function enforceOrderTotals() {
   if (Array.isArray(this.items) && this.items.length > 0) {
     let sum = 0;
     for (const item of this.items) {
@@ -192,18 +193,17 @@ orderSchema.pre('validate', function enforceOrderTotals(next) {
         if (item.lineTotalPaise === undefined || item.lineTotalPaise === null) {
           item.lineTotalPaise = expectedLine;
         } else if (item.lineTotalPaise !== expectedLine) {
-          return next(
-            new Error('Order item lineTotalPaise does not match unitPricePaise * quantity')
+          throw new Error(
+            'Order item lineTotalPaise does not match unitPricePaise * quantity'
           );
         }
         sum += expectedLine;
       }
     }
     if (this.totalAmountPaise !== sum) {
-      return next(new Error('Order totalAmountPaise must equal the sum of item line totals'));
+      throw new Error('Order totalAmountPaise must equal the sum of item line totals');
     }
   }
-  return next();
 });
 
 orderSchema.virtual('totalAmountRupees').get(function getTotalRupees() {
