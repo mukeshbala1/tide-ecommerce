@@ -9,6 +9,7 @@
     "start": "node src/server.js",
     "dev": "node --watch src/server.js",
     "seed:demo": "node src/seeds/seedDemoUsers.js",
+    "seed:products": "node src/seeds/seedDemoProducts.js",
     "test": "node --test --test-concurrency=1 tests/*.test.js",
     "check": "node --check src/app.js && node --check src/server.js"
   },
