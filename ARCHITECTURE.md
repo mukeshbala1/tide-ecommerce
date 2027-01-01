@@ -65,55 +65,83 @@ tide-ecommerce/
 
 ## 4. Database Schema Design (MongoDB / Mongoose)
 
-### `User`
-- `name`: String, required, trimmed
-- `email`: String, required, unique, lowercase, indexed
-- `passwordHash`: String, required, `select: false` (bcrypt cost 10–12)
-- `role`: Enum `['user', 'sales', 'admin']`, default `'user'` (public register always forces `'user'`)
-- `isActive`: Boolean, default `true`
+> **Monetary Convention:** All persisted prices and order totals are stored strictly as **non-negative integers in paise** (`INR × 100`, e.g., `₹12,999.00` → `1299900`). This eliminates floating-point rounding errors and matches Razorpay's integer paise API directly. Display strings (`priceRupees`, `totalAmountRupees`) are exposed as Mongoose virtuals and helper functions (`paiseToRupees`).
+
+### `User` (`backend/src/models/User.js`)
+- `name`: String, required, trimmed (2–80 chars)
+- `email`: String, required, unique, lowercase, trimmed, validated format
+- `passwordHash`: String, required, `select: false` (bcrypt hash, configurable via `BCRYPT_SALT_ROUNDS`, default `12`)
+- `role`: Enum `['user', 'sales', 'admin']`, default `'user'`, indexed
+- `isActive`: Boolean, default `true`, indexed
 - `timestamps`: `createdAt`, `updatedAt`
+- Indexes: `{ role: 1, isActive: 1 }`; `toJSON` strips `passwordHash` and `__v`
 
-### `Product`
-- `name`: String, required, trimmed, text-indexed
-- `slug`: String, unique
-- `description`: String, required
-- `category`: String, required, indexed (e.g., `Headphones`, `Earbuds`, `Speakers`, `Accessories`)
-- `price`: Number (INR), required, min `0`, indexed
-- `stock`: Number, required, min `0`, default `0`
-- `images`: Array of `{ url: String, publicId: String }` (Cloudinary URLs only)
-- `owner`: ObjectId ref `'User'`, required, indexed (for Sales Person ownership enforcement)
-- `featured`: Boolean, default `false`
-- `rating`: Number, default `0`
-- `isActive`: Boolean, default `true`
+### `Product` (`backend/src/models/Product.js`)
+- `name`: String, required, trimmed (2–140 chars)
+- `slug`: String, required, unique, lowercase URL-safe
+- `description`: String, required (10–3000 chars)
+- `category`: Enum `['Headphones', 'Earbuds', 'Speakers', 'Accessories']`, indexed
+- `pricePaise`: Integer, required, min `0`, indexed (virtual `priceRupees`)
+- `stock`: Integer, required, min `0`, default `0`
+- `images`: Array (max 8) of `{ url: String (http/https), publicId: String, alt: String }`
+- `owner`: ObjectId ref `'User'`, required, indexed
+- `featured`: Boolean, default `false`, indexed
+- `isActive`: Boolean, default `true`, indexed
 - `timestamps`
+- Indexes: text index on `{ name, description }`, `{ category: 1, pricePaise: 1, isActive: 1 }`, `{ owner: 1, createdAt: -1 }`, `{ featured: 1, isActive: 1 }`
 
-### `Cart`
+### `Cart` (`backend/src/models/Cart.js`)
 - `user`: ObjectId ref `'User'`, required, unique
-- `items`: Array of `{ product: ObjectId ref 'Product', quantity: Number (min 1) }`
+- `items`: Array of `{ product: ObjectId ref 'Product', quantity: Integer (1–99) }` with validator rejecting duplicate product references
 - `timestamps`
 
-### `Wishlist`
+### `Wishlist` (`backend/src/models/Wishlist.js`)
 - `user`: ObjectId ref `'User'`, required, unique
-- `products`: Array of ObjectId ref `'Product'`
+- `products`: Array of ObjectId ref `'Product'` with validator rejecting duplicate product references
 - `timestamps`
 
-### `Order`
+### `Order` (`backend/src/models/Order.js`)
+- `orderNumber`: String, required, unique, uppercase matching `/^TIDE-[A-Z0-9-]+$/`
 - `user`: ObjectId ref `'User'`, required, indexed
-- `orderNumber`: String, unique
-- `items`: Array of `{ product: ObjectId ref 'Product', owner: ObjectId ref 'User', name: String, image: String, price: Number, quantity: Number }`
-- `subtotal`: Number, required (computed server-side)
-- `currency`: String, default `'INR'`
-- `shippingAddress`: `{ fullName, line1, line2, city, state, postalCode, phone }`
-- `payment`: `{ provider: 'razorpay', razorpayOrderId, razorpayPaymentId, status: 'paid' | 'failed', verifiedAt }`
-- `status`: Enum `['confirmed', 'processing', 'shipped', 'delivered', 'cancelled']`, default `'confirmed'`
+- `items`: Non-empty array of `{ product, owner, nameSnapshot, imageSnapshot, unitPricePaise, quantity (1–99), lineTotalPaise }`
+- `currency`: Enum `['INR']`, default `'INR'`
+- `totalAmountPaise`: Integer, required, min `0` (`pre('validate')` enforces `lineTotalPaise === unitPricePaise * quantity` and `totalAmountPaise === Σ lineTotalPaise`; virtual `totalAmountRupees`)
+- `shippingAddress`: `{ fullName, phone, line1, line2, city, state, postalCode }`
+- `payment`: `{ provider: 'razorpay', razorpayOrderId, razorpayPaymentId, signatureVerified, verifiedAt }`
+- `paymentStatus`: Enum `['pending', 'paid', 'failed', 'refunded']`, default `'pending'`
+- `orderStatus`: Enum `['pending', 'confirmed', 'processing', 'shipped', 'delivered', 'cancelled']`, default `'pending'`
 - `timestamps`
+- Indexes: `{ user: 1, createdAt: -1 }`, `{ 'items.owner': 1, createdAt: -1 }`, sparse unique on `payment.razorpayOrderId` & `payment.razorpayPaymentId`
 
-## 5. Planned REST API Contract
+## 5. Authentication & Role Permission Matrix (Phase 2 Implemented)
 
-### Auth (`/api/auth`)
-- `POST /api/auth/register` — Public; creates `'user'` role only
-- `POST /api/auth/login` — Public; verifies password & returns JWT + safe user profile
-- `GET /api/auth/me` — Auth required; returns current user
+### Authentication Workflow
+1. **Register (`POST /api/auth/register`)**: Zod validates body & normalizes email. If `role` is provided and is `admin`/`sales`, request is **explicitly rejected with HTTP `403` (`ROLE_ESCALATION_FORBIDDEN`)**. Password is hashed with `bcrypt` and user is saved with `role: 'user'`. Returns JWT + safe user profile.
+2. **Login (`POST /api/auth/login`)**: Verifies password with `bcrypt.compare`, checks `isActive` (returns `403` if inactive), issues JWT (`issuer`, `audience`, expiry from `JWT_EXPIRES_IN`).
+3. **Authorize (`authenticate` middleware)**: Verifies Bearer JWT signature/expiry/issuer/audience (`401` on missing/invalid/expired), then **re-reads live `role` and `isActive` from MongoDB** (`403` if deactivated or role revoked), so stale JWT claims cannot retain revoked privileges.
+
+| Resource / Action | `user` | `sales` | `admin` | Unauthenticated |
+| --- | :---: | :---: | :---: | :---: |
+| `GET /api/health`, `GET /api/health/ready` | Allow | Allow | Allow | Allow |
+| `POST /api/auth/register`, `POST /api/auth/login` | Allow | Allow | Allow | Allow (rate limited) |
+| `GET /api/auth/me` | Own | Own | Own | `401` |
+| `GET /api/users` | `403` | `403` | Allow | `401` |
+| `GET /api/users/:userId` | Own only (`403` others) | Own only (`403` others) | Any | `401` |
+| Sales-gated middleware (`authorizeRoles('sales','admin')`) | `403` | Allow | Allow | `401` |
+| Product ownership middleware (`requireProductOwnership`) | `403` | Own only (`403` others) | Any | `401` |
+
+## 6. REST API Contract
+
+### Implemented (Phase 2)
+- `GET /api/health` — Liveness probe
+- `GET /api/health/ready` — MongoDB readiness probe (`200` connected, `503` disconnected)
+- `POST /api/auth/register` — Public; creates `'user'` role only (`403` on role escalation, `409` on duplicate email)
+- `POST /api/auth/login` — Public; verifies bcrypt hash & active status, returns JWT + safe profile
+- `GET /api/auth/me` — Auth required; returns live user profile without `passwordHash`
+- `GET /api/users` — Auth: `admin` only; lists safe user profiles
+- `GET /api/users/:userId` — Auth: resource owner or `admin` (`400` on invalid ObjectId)
+
+### Planned (Phases 3–7)
 
 ### Products (`/api/products`)
 - `GET /api/products` — Public; supports `q`, `category`, `minPrice`, `maxPrice`, `featured`, `sort`, `page`, `limit`
