@@ -1,13 +1,14 @@
 # TIDE — Role-Based E-Commerce Platform
 
-> Built for the Full Stack Developer Internship Technical Assessment. Currently at **Phase 2 (Database, Authentication & RBAC)**.
+> Built for the Full Stack Developer Internship Technical Assessment. Currently at **Phase 3 (Product CRUD, Ownership Enforcement, Search/Filters & Cloudinary Integration)**.
 
 ## Tech Stack
 
 - **Frontend:** React 18, Vite, JavaScript, Tailwind CSS, Lucide React *(Three.js, React Three Fiber, Drei, GSAP ScrollTrigger planned in Phase 8)*
-- **Backend:** Node.js, Express.js, MongoDB / Mongoose, JWT, bcrypt, Helmet, CORS, Express Rate Limit, Zod
-- **Testing:** Node.js built-in test runner, Supertest, `mongodb-memory-server`
-- **Integrations:** Cloudinary (signed uploads), Razorpay (Test Mode) *(Phases 3 & 6)*
+- **Backend:** Node.js, Express.js, MongoDB / Mongoose 9, JWT, bcrypt 6, Cloudinary SDK v2, Helmet, CORS, Express Rate Limit, Zod 4
+- **Testing:** Node.js built-in test runner, Supertest, `mongodb-memory-server` 12
+- **Security Audit:** `npm --prefix backend audit` & `--omit=dev` → **0 vulnerabilities**
+- **Integrations:** Cloudinary (signed direct browser uploads), Razorpay (Test Mode in Phase 6)
 - **Deployment:** Vercel (frontend), Render (backend) *(Phase 10)*
 
 ## Project Structure
@@ -40,9 +41,13 @@ cd backend
 npm install
 npm run dev
 
-# Backend automated integration tests (uses isolated mongodb-memory-server)
+# Backend automated integration tests (Phase 2 + Phase 3, isolated mongodb-memory-server)
 cd backend
 npm test
+
+# Dependency security audit (0 vulnerabilities in both prod and dev)
+npm --prefix backend audit
+npm --prefix backend audit --omit=dev
 
 # Explicit idempotent demo account seeding (never runs automatically on server startup)
 # Requires SEED_ADMIN_PASSWORD, SEED_SALES_PASSWORD, SEED_USER_PASSWORD in backend/.env
@@ -50,11 +55,19 @@ cd backend
 npm run seed:demo
 ```
 
+## Cloudinary Configuration
+
+1. Create a Cloudinary account and obtain `Cloud Name`, `API Key`, and `API Secret`.
+2. Add the following to `backend/.env` (never commit real secrets):
+   - `CLOUDINARY_CLOUD_NAME`, `CLOUDINARY_API_KEY`, `CLOUDINARY_API_SECRET`, `CLOUDINARY_UPLOAD_FOLDER=tide-ecommerce/products`
+3. Add `VITE_CLOUDINARY_CLOUD_NAME` and `VITE_API_BASE_URL` to `frontend/.env`.
+4. Uploads use signed parameters from `POST /api/uploads/cloudinary-signature` (`overwrite: false`, owner-scoped `publicId`, JPEG/PNG/WebP, max 5 MB, up to 8 images/product). Raw image bytes never pass through the Node.js server.
+
 ## Development Phases
 
 - [x] **Phase 1:** Workspace setup, assessment PDF analysis, architecture, GitHub init & Ocean Teal design system
-- [x] **Phase 2:** MongoDB schemas (integer paise), Express security, JWT/bcrypt authentication, live-DB RBAC & automated tests
-- [ ] **Phase 3:** Product CRUD, ownership restrictions & Cloudinary integration
+- [x] **Phase 2:** MongoDB schemas (integer paise), Express security, JWT/bcrypt authentication, live-DB RBAC & automated tests *(PR #1 merged: `f8bbe51`)*
+- [x] **Phase 3:** Product CRUD, soft deletion, ownership & image-asset enforcement, search/filter/sort/pagination, signed Cloudinary uploads, reusable Product Management UI & 0-vuln audit
 - [ ] **Phase 4:** Storefront, product pages, search & filters
 - [ ] **Phase 5:** Wishlist & cart
 - [ ] **Phase 6:** Razorpay checkout, payment verification & order management
