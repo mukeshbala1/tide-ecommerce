@@ -1,0 +1,122 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+/* ==========================================================================
+   TIDE — Ocean Teal Design Tokens (60-30-10)
+   Rule 1: Centralized single source of truth for colors, typography, spacing
+   ========================================================================== */
+:root {
+  /* Palette */
+  --tide-bg: #f0f9f8;           /* 60% Primary background */
+  --tide-surface: #ffffff;      /* Card surface */
+  --tide-secondary: #134e4a;    /* 30% Secondary brand color */
+  --tide-secondary-hover: #0f3f3c;
+  --tide-accent: #14b8a6;       /* 10% Accent color */
+  --tide-accent-hover: #0d9488;
+  --tide-accent-soft: #e0f5f2;
+  --tide-text: #102f2c;         /* Primary text */
+  --tide-muted: #526b68;        /* Secondary text */
+  --tide-border: #d8eae7;       /* Borders & dividers */
+  --tide-border-strong: #b7d7d2;
+  --tide-studio: #0b2e2b;       /* Low-key 3D hero scene base */
+  --tide-studio-deep: #061d1b;
+  --tide-danger: #b42318;
+  --tide-danger-soft: #fef3f2;
+  --tide-danger-border: #fecdca;
+
+  /* 8-point spacing scale */
+  --space-1: 8px;
+  --space-2: 16px;
+  --space-3: 24px;
+  --space-4: 32px;
+  --space-5: 40px;
+  --space-6: 48px;
+  --space-8: 64px;
+  --space-12: 96px;
+
+  /* Typography */
+  --font-display: 'Plus Jakarta Sans', 'Inter', system-ui, -apple-system, sans-serif;
+  --font-body: 'Inter', system-ui, -apple-system, sans-serif;
+
+  /* Motion */
+  --ease-tide: cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@layer base {
+  html {
+    font-family: var(--font-body);
+    background-color: var(--tide-bg);
+    color: var(--tide-text);
+    scroll-behavior: smooth;
+    overflow-x: clip;
+  }
+
+  body {
+    margin: 0;
+    min-height: 100vh;
+    background-color: var(--tide-bg);
+    color: var(--tide-text);
+    overflow-x: clip;
+    text-rendering: optimizeLegibility;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+
+  h1, h2, h3, h4, h5, h6 {
+    font-family: var(--font-display);
+    color: var(--tide-text);
+  }
+
+  /* Accessible keyboard focus ring */
+  :focus-visible {
+    outline: 2px solid var(--tide-accent);
+    outline-offset: 2px;
+  }
+
+  /* Respect user reduced-motion preferences globally */
+  @media (prefers-reduced-motion: reduce) {
+    html {
+      scroll-behavior: auto;
+    }
+
+    *,
+    *::before,
+    *::after {
+      animation-duration: 0.01ms !important;
+      animation-iteration-count: 1 !important;
+      transition-duration: 0.01ms !important;
+    }
+  }
+}
+
+@layer components {
+  .tide-container {
+    width: 100%;
+    max-width: 1320px;
+    margin-inline: auto;
+    padding-inline: var(--space-2);
+  }
+
+  @media (min-width: 640px) {
+    .tide-container {
+      padding-inline: var(--space-3);
+    }
+  }
+
+  @media (min-width: 1024px) {
+    .tide-container {
+      padding-inline: var(--space-4);
+    }
+  }
+
+  .tide-skeleton {
+    background: linear-gradient(
+      90deg,
+      #e2f2ef 25%,
+      #f2faf9 50%,
+      #e2f2ef 75%
+    );
+    background-size: 200% 100%;
+  }
+}
