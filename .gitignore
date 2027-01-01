@@ -5,15 +5,28 @@ backend/node_modules/
 
 # Environment variables (never commit real secrets)
 .env
+.env.*
+!.env.example
 .env.local
+.env.development
 .env.development.local
+.env.test
 .env.test.local
+.env.production
 .env.production.local
 frontend/.env
+frontend/.env.*
+!frontend/.env.example
 frontend/.env.local
+frontend/.env.development
+frontend/.env.production
 frontend/.env.*.local
 backend/.env
+backend/.env.*
+!backend/.env.example
 backend/.env.local
+backend/.env.development
+backend/.env.production
 backend/.env.*.local
 
 # Build outputs
