@@ -1,4 +1,4 @@
-import { validateProductImages } from '../config/cloudinary.js';
+import { verifyUploadedProductImages } from '../config/cloudinary.js';
 import { Product } from '../models/index.js';
 import { ApiError } from '../utils/ApiError.js';
 import { sendSuccess } from '../utils/response.js';
@@ -181,7 +181,7 @@ export function createProductController(config) {
     }
 
     if (images && images.length > 0) {
-      validateProductImages(images, { config, user: req.user });
+      await verifyUploadedProductImages(images, { config, user: req.user });
     }
 
     const resolvedSlug = slug || slugify(name);
@@ -264,7 +264,7 @@ export function createProductController(config) {
       const existingPublicIds = new Set(
         (product.images || []).map((img) => img.publicId).filter(Boolean)
       );
-      validateProductImages(updates.images, {
+      await verifyUploadedProductImages(updates.images, {
         config,
         user: req.user,
         existingPublicIds,

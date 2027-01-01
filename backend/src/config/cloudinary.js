@@ -26,18 +26,41 @@ export function isCloudinaryConfigured(config) {
 }
 
 /**
- * Builds the owner-scoped folder prefix for Cloudinary assets.
+ * Configures and returns the official Cloudinary v2 SDK client.
  */
-export function getUserAssetPrefix(config, userId) {
+export function configureCloudinary(config) {
+  const { cloudName, apiKey, apiSecret } = config.cloudinary;
+  cloudinary.config({
+    cloud_name: cloudName,
+    api_key: apiKey,
+    api_secret: apiSecret,
+    secure: true,
+  });
+  return cloudinary;
+}
+
+/**
+ * Builds the owner-scoped folder path (without trailing slash) for dynamic folder mode.
+ */
+export function getUserAssetFolder(config, userId) {
   const folder = (config?.cloudinary?.uploadFolder || 'tide-ecommerce/products').replace(
     /^\/+|\/+$/g,
     ''
   );
-  return `${folder}/${userId.toString()}/`;
+  return `${folder}/${userId.toString()}`;
 }
 
 /**
- * Creates signed direct-to-Cloudinary upload parameters without exposing apiSecret.
+ * Builds the owner-scoped prefix (with trailing slash) for Cloudinary public IDs.
+ */
+export function getUserAssetPrefix(config, userId) {
+  return `${getUserAssetFolder(config, userId)}/`;
+}
+
+/**
+ * Creates signed direct-to-Cloudinary upload parameters for Dynamic Folder Mode.
+ * Explicitly signs both seller-scoped `asset_folder` and unique `public_id`.
+ * Never exposes `CLOUDINARY_API_SECRET`.
  */
 export function createSignedUploadParams(config, userId, fileMeta) {
   if (!isCloudinaryConfigured(config)) {
@@ -48,14 +71,8 @@ export function createSignedUploadParams(config, userId, fileMeta) {
     );
   }
 
-  const { cloudName, apiKey, apiSecret, uploadFolder } = config.cloudinary;
-
-  cloudinary.config({
-    cloud_name: cloudName,
-    api_key: apiKey,
-    api_secret: apiSecret,
-    secure: true,
-  });
+  const { cloudName, apiKey, apiSecret } = config.cloudinary;
+  const sdk = configureCloudinary(config);
 
   const format = FORMAT_BY_MIME[fileMeta.mimeType];
   if (!format || !ALLOWED_IMAGE_FORMATS.includes(format)) {
@@ -66,7 +83,11 @@ export function createSignedUploadParams(config, userId, fileMeta) {
     );
   }
 
-  if (!Number.isInteger(fileMeta.fileSize) || fileMeta.fileSize <= 0 || fileMeta.fileSize > MAX_IMAGE_FILE_BYTES) {
+  if (
+    !Number.isInteger(fileMeta.fileSize) ||
+    fileMeta.fileSize <= 0 ||
+    fileMeta.fileSize > MAX_IMAGE_FILE_BYTES
+  ) {
     throw new ApiError(
       400,
       `Image file size must be between 1 byte and ${MAX_IMAGE_FILE_BYTES / (1024 * 1024)} MB`,
@@ -75,23 +96,26 @@ export function createSignedUploadParams(config, userId, fileMeta) {
   }
 
   const timestamp = Math.floor(Date.now() / 1000);
-  const publicId = `${uploadFolder}/${userId.toString()}/${crypto.randomUUID()}`;
+  const assetFolder = getUserAssetFolder(config, userId);
+  const publicId = `${assetFolder}/${crypto.randomUUID()}`;
 
-  // Only include parameters sent directly to Cloudinary upload API so signature matches 1:1.
+  // Every parameter included here MUST be sent verbatim in the direct browser upload FormData.
   const paramsToSign = {
     allowed_formats: ALLOWED_IMAGE_FORMATS.join(','),
+    asset_folder: assetFolder,
     overwrite: false,
     public_id: publicId,
     timestamp,
   };
 
-  const signature = cloudinary.utils.api_sign_request(paramsToSign, apiSecret);
+  const signature = sdk.utils.api_sign_request(paramsToSign, apiSecret);
 
   return {
     cloudName,
     apiKey,
     timestamp,
     signature,
+    assetFolder,
     publicId,
     overwrite: false,
     allowedFormats: [...ALLOWED_IMAGE_FORMATS],
@@ -101,8 +125,9 @@ export function createSignedUploadParams(config, userId, fileMeta) {
 }
 
 /**
- * Validates that every product image URL & publicId is safe and belongs to the
- * authenticated seller (or Admin / existing product owner during edits).
+ * Validates that every product image URL & publicId is safe, uses an allowed format
+ * when an extension is present, and belongs to the authenticated seller
+ * (or Admin / existing product owner during edits).
  */
 export function validateProductImages(images, { config, user, existingPublicIds = new Set() }) {
   if (!Array.isArray(images)) {
@@ -148,7 +173,6 @@ export function validateProductImages(images, { config, user, existingPublicIds 
       );
     }
 
-    // Reject path traversal or malformed publicId
     const publicId = img.publicId.trim();
     if (!publicId || publicId.includes('..') || publicId.startsWith('/')) {
       throw new ApiError(
@@ -158,7 +182,6 @@ export function validateProductImages(images, { config, user, existingPublicIds 
       );
     }
 
-    // Keep Cloudinary host check strict when cloudName is configured
     if (expectedCloud) {
       const expectedHostPrefix = `/${expectedCloud}/image/upload/`;
       if (
@@ -171,12 +194,29 @@ export function validateProductImages(images, { config, user, existingPublicIds 
           'INVALID_IMAGE_METADATA'
         );
       }
+
+      // Ensure the URL actually references this exact publicId (prevents URL/publicId mismatch)
+      const normalizedPath = parsedUrl.pathname.split('?')[0];
+      if (!normalizedPath.includes(`/${publicId}`)) {
+        throw new ApiError(
+          400,
+          'Product image URL does not match the provided publicId',
+          'IMAGE_URL_MISMATCH'
+        );
+      }
     }
 
-    // Ownership enforcement on asset publicId:
-    // - Always allow keeping an image already attached to the target product
-    // - Admin may attach assets inside the application's uploadFolder
-    // - Sales Person may only attach newly uploaded assets inside their own owner prefix
+    // Validate extension format when present in URL pathname
+    const extMatch = parsedUrl.pathname.match(/\.([a-z0-9]+)$/i);
+    if (extMatch && !ALLOWED_IMAGE_FORMATS.includes(extMatch[1].toLowerCase())) {
+      throw new ApiError(
+        400,
+        'Unsupported image format in URL. Allowed formats: JPEG, PNG, WebP',
+        'INVALID_IMAGE_FORMAT'
+      );
+    }
+
+    // Allow keeping assets already attached to the product being updated
     if (existingPublicIds.has(publicId)) {
       continue;
     }
@@ -197,4 +237,123 @@ export function validateProductImages(images, { config, user, existingPublicIds 
       );
     }
   }
+}
+
+/**
+ * Verifies actual Cloudinary asset metadata (format, size <= 5 MB, asset_folder,
+ * and URL association) when Admin Read API permission is available on the configured key.
+ * Gracefully preserves strict local URL/ownership validation if running in tests or when
+ * the scoped API key lacks Admin Read permission (HTTP 403).
+ */
+export async function verifyUploadedProductImages(
+  images,
+  { config, user, existingPublicIds = new Set(), resourceFetcher = null }
+) {
+  // Always run strict structural, HTTPS, host, URL/publicId match, format & ownership checks first
+  validateProductImages(images, { config, user, existingPublicIds });
+
+  if (!Array.isArray(images) || images.length === 0) {
+    return { verifiedRemotely: false };
+  }
+
+  const fetchResource =
+    resourceFetcher ||
+    (isCloudinaryConfigured(config) && !config.isTest
+      ? (publicId) =>
+          configureCloudinary(config).api.resource(publicId, {
+            resource_type: 'image',
+          })
+      : null);
+
+  if (!fetchResource) {
+    return { verifiedRemotely: false };
+  }
+
+  const folder = (config?.cloudinary?.uploadFolder || 'tide-ecommerce/products').replace(
+    /^\/+|\/+$/g,
+    ''
+  );
+  const userFolder = getUserAssetFolder(config, user._id);
+  let verifiedCount = 0;
+
+  for (const img of images) {
+    const publicId = img.publicId.trim();
+    if (existingPublicIds.has(publicId)) continue;
+
+    let resource;
+    try {
+      resource = await fetchResource(publicId);
+    } catch (err) {
+      const httpCode = err?.error?.http_code || err?.http_code;
+      if (httpCode === 404) {
+        throw new ApiError(
+          400,
+          'Referenced Cloudinary image asset does not exist',
+          'IMAGE_ASSET_NOT_FOUND'
+        );
+      }
+      // Scoped keys without Admin Read permission return 403 on api.resource — do not
+      // force Master Admin/global read access just to validate metadata.
+      if (httpCode === 403) {
+        return { verifiedRemotely: false, reason: 'missing_read_permission' };
+      }
+      throw new ApiError(
+        502,
+        'Unable to verify image metadata with Cloudinary',
+        'CLOUDINARY_VERIFICATION_FAILED'
+      );
+    }
+
+    const format = String(resource?.format || '').toLowerCase();
+    if (!ALLOWED_IMAGE_FORMATS.includes(format)) {
+      throw new ApiError(
+        400,
+        'Uploaded Cloudinary asset format is not permitted',
+        'INVALID_IMAGE_FORMAT'
+      );
+    }
+
+    const bytes = Number(resource?.bytes);
+    if (!Number.isFinite(bytes) || bytes <= 0 || bytes > MAX_IMAGE_FILE_BYTES) {
+      throw new ApiError(
+        400,
+        `Uploaded image exceeds the ${MAX_IMAGE_FILE_BYTES / (1024 * 1024)} MB limit`,
+        'INVALID_IMAGE_SIZE'
+      );
+    }
+
+    const assetFolder = String(resource?.asset_folder || '');
+    if (assetFolder) {
+      const validFolder =
+        user.role === 'admin'
+          ? assetFolder === folder || assetFolder.startsWith(`${folder}/`)
+          : assetFolder === userFolder || assetFolder.startsWith(`${userFolder}/`);
+      if (!validFolder) {
+        throw new ApiError(
+          403,
+          'Uploaded asset folder does not match your account scope',
+          'FORBIDDEN_IMAGE_OWNERSHIP'
+        );
+      }
+    }
+
+    if (resource?.secure_url) {
+      const remoteUrl = new URL(resource.secure_url);
+      const submittedUrl = new URL(img.url);
+      if (
+        remoteUrl.hostname !== submittedUrl.hostname ||
+        !submittedUrl.pathname.includes(`/${publicId}`)
+      ) {
+        throw new ApiError(
+          400,
+          'Submitted image URL does not match the verified Cloudinary asset',
+          'IMAGE_URL_MISMATCH'
+        );
+      }
+    }
+
+    verifiedCount += 1;
+  }
+
+  return { verifiedRemotely: verifiedCount > 0, verifiedCount };
 }

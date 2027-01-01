@@ -42,6 +42,9 @@ export async function uploadImageToCloudinary(file, { token, onProgress } = {}) 
   formData.append('timestamp', String(signatureData.timestamp));
   formData.append('signature', signatureData.signature);
   formData.append('public_id', signatureData.publicId);
+  if (signatureData.assetFolder) {
+    formData.append('asset_folder', signatureData.assetFolder);
+  }
   formData.append('overwrite', String(signatureData.overwrite));
   formData.append('allowed_formats', signatureData.allowedFormats.join(','));
 

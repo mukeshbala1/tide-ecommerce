@@ -6,6 +6,7 @@ import request from 'supertest';
 import { MongoMemoryServer } from 'mongodb-memory-server';
 
 import { createApp } from '../src/app.js';
+import { verifyUploadedProductImages } from '../src/config/cloudinary.js';
 import { connectDatabase, disconnectDatabase } from '../src/config/db.js';
 import { Product, User } from '../src/models/index.js';
 import { signAccessToken } from '../src/utils/jwt.js';
@@ -454,13 +455,15 @@ describe('Cloudinary Signed Upload & Image Ownership (/api/uploads)', () => {
     const data = okRes.body.data;
     assert.equal(data.cloudName, TEST_CONFIG.cloudinary.cloudName);
     assert.equal(data.overwrite, false);
-    assert.ok(data.publicId.startsWith(`tide-ecommerce/products/${sales._id}/`));
+    assert.equal(data.assetFolder, `tide-ecommerce/products/${sales._id}`);
+    assert.ok(data.publicId.startsWith(`${data.assetFolder}/`));
     assert.equal(JSON.stringify(okRes.body).includes(TEST_CONFIG.cloudinary.apiSecret), false);
 
     // Verify cryptographic signature matches official Cloudinary SDK calculation
     const expectedSig = cloudinary.utils.api_sign_request(
       {
         allowed_formats: data.allowedFormats.join(','),
+        asset_folder: data.assetFolder,
         overwrite: false,
         public_id: data.publicId,
         timestamp: data.timestamp,
@@ -468,6 +471,105 @@ describe('Cloudinary Signed Upload & Image Ownership (/api/uploads)', () => {
       TEST_CONFIG.cloudinary.apiSecret
     );
     assert.equal(data.signature, expectedSig);
+  });
+
+  it('validates uploaded Cloudinary asset metadata (format, size <= 5MB, folder, URL match) and handles scoped 403 read gracefully', async () => {
+    const sales = await createUser('sales', 'meta-sales@tide.test');
+    const img = ownedImage(sales._id.toString(), 'meta-check');
+
+    // Valid remote asset metadata passes
+    const ok = await verifyUploadedProductImages([img], {
+      config: TEST_CONFIG,
+      user: sales,
+      resourceFetcher: async () => ({
+        public_id: img.publicId,
+        format: 'webp',
+        bytes: 320000,
+        asset_folder: `tide-ecommerce/products/${sales._id}`,
+        secure_url: img.url,
+      }),
+    });
+    assert.equal(ok.verifiedRemotely, true);
+    assert.equal(ok.verifiedCount, 1);
+
+    // Oversized remote asset rejected (> 5 MB)
+    await assert.rejects(
+      () =>
+        verifyUploadedProductImages([img], {
+          config: TEST_CONFIG,
+          user: sales,
+          resourceFetcher: async () => ({
+            public_id: img.publicId,
+            format: 'png',
+            bytes: 6 * 1024 * 1024,
+            asset_folder: `tide-ecommerce/products/${sales._id}`,
+            secure_url: img.url,
+          }),
+        }),
+      /5 MB/
+    );
+
+    // Disallowed remote asset format rejected
+    await assert.rejects(
+      () =>
+        verifyUploadedProductImages([img], {
+          config: TEST_CONFIG,
+          user: sales,
+          resourceFetcher: async () => ({
+            public_id: img.publicId,
+            format: 'svg',
+            bytes: 1200,
+            asset_folder: `tide-ecommerce/products/${sales._id}`,
+            secure_url: img.url,
+          }),
+        }),
+      /format/i
+    );
+
+    // Wrong remote asset_folder rejected
+    await assert.rejects(
+      () =>
+        verifyUploadedProductImages([img], {
+          config: TEST_CONFIG,
+          user: sales,
+          resourceFetcher: async () => ({
+            public_id: img.publicId,
+            format: 'webp',
+            bytes: 1200,
+            asset_folder: 'other-folder/someone-else',
+            secure_url: img.url,
+          }),
+        }),
+      /folder/i
+    );
+
+    // Missing remote asset (404) rejected
+    await assert.rejects(
+      () =>
+        verifyUploadedProductImages([img], {
+          config: TEST_CONFIG,
+          user: sales,
+          resourceFetcher: async () => {
+            const e = new Error('Not found');
+            e.http_code = 404;
+            throw e;
+          },
+        }),
+      /does not exist/i
+    );
+
+    // Scoped key missing Admin Read (403) falls back cleanly without breaking uploads
+    const fallback = await verifyUploadedProductImages([img], {
+      config: TEST_CONFIG,
+      user: sales,
+      resourceFetcher: async () => {
+        const e = new Error('Forbidden');
+        e.http_code = 403;
+        throw e;
+      },
+    });
+    assert.equal(fallback.verifiedRemotely, false);
+    assert.equal(fallback.reason, 'missing_read_permission');
   });
 
   it('rejects non-HTTPS URLs, foreign hosts, and cross-seller image ownership hijacking', async () => {
