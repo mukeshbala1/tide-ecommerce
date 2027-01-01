@@ -13,6 +13,16 @@ const baseEnvSchema = z.object({
   JWT_EXPIRES_IN: z.string().min(1).default('7d'),
   CLIENT_ORIGIN: z.string().min(1).default('http://localhost:5173'),
   BCRYPT_SALT_ROUNDS: z.coerce.number().int().min(10).max(14).default(12),
+  // Cloudinary (optional at boot so non-upload tests/local dev can run before keys are added;
+  // required at runtime whenever POST /api/uploads/cloudinary-signature is invoked)
+  CLOUDINARY_CLOUD_NAME: z.string().trim().optional().default(''),
+  CLOUDINARY_API_KEY: z.string().trim().optional().default(''),
+  CLOUDINARY_API_SECRET: z.string().trim().optional().default(''),
+  CLOUDINARY_UPLOAD_FOLDER: z
+    .string()
+    .trim()
+    .min(1)
+    .default('tide-ecommerce/products'),
 });
 
 /**
@@ -49,5 +59,11 @@ export function validateEnv(source = process.env) {
     jwtExpiresIn: parsed.data.JWT_EXPIRES_IN,
     allowedOrigins,
     bcryptSaltRounds: parsed.data.BCRYPT_SALT_ROUNDS,
+    cloudinary: {
+      cloudName: parsed.data.CLOUDINARY_CLOUD_NAME,
+      apiKey: parsed.data.CLOUDINARY_API_KEY,
+      apiSecret: parsed.data.CLOUDINARY_API_SECRET,
+      uploadFolder: parsed.data.CLOUDINARY_UPLOAD_FOLDER.replace(/^\/+|\/+$/g, ''),
+    },
   };
 }
