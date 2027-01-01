@@ -473,7 +473,7 @@ describe('Cloudinary Signed Upload & Image Ownership (/api/uploads)', () => {
     assert.equal(data.signature, expectedSig);
   });
 
-  it('validates uploaded Cloudinary asset metadata (format, size <= 5MB, folder, URL match) and handles scoped 403 read gracefully', async () => {
+  it('validates uploaded Cloudinary asset metadata (format, size <= 5MB, folder, URL match) and fails closed on 403', async () => {
     const sales = await createUser('sales', 'meta-sales@tide.test');
     const img = ownedImage(sales._id.toString(), 'meta-check');
 
@@ -558,18 +558,20 @@ describe('Cloudinary Signed Upload & Image Ownership (/api/uploads)', () => {
       /does not exist/i
     );
 
-    // Scoped key missing Admin Read (403) falls back cleanly without breaking uploads
-    const fallback = await verifyUploadedProductImages([img], {
-      config: TEST_CONFIG,
-      user: sales,
-      resourceFetcher: async () => {
-        const e = new Error('Forbidden');
-        e.http_code = 403;
-        throw e;
-      },
-    });
-    assert.equal(fallback.verifiedRemotely, false);
-    assert.equal(fallback.reason, 'missing_read_permission');
+    // Scoped key missing Read permission (403) MUST fail closed (never silently bypass)
+    await assert.rejects(
+      () =>
+        verifyUploadedProductImages([img], {
+          config: TEST_CONFIG,
+          user: sales,
+          resourceFetcher: async () => {
+            const e = new Error('Forbidden');
+            e.http_code = 403;
+            throw e;
+          },
+        }),
+      /denied permission to verify/i
+    );
   });
 
   it('rejects non-HTTPS URLs, foreign hosts, and cross-seller image ownership hijacking', async () => {

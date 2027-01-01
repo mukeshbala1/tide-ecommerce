@@ -241,9 +241,9 @@ export function validateProductImages(images, { config, user, existingPublicIds 
 
 /**
  * Verifies actual Cloudinary asset metadata (format, size <= 5 MB, asset_folder,
- * and URL association) when Admin Read API permission is available on the configured key.
- * Gracefully preserves strict local URL/ownership validation if running in tests or when
- * the scoped API key lacks Admin Read permission (HTTP 403).
+ * and URL association) for newly attached images.
+ * Fails closed on any missing asset (404), permission error (403), or upstream failure
+ * so unverified images can never be silently attached to products.
  */
 export async function verifyUploadedProductImages(
   images,
@@ -256,6 +256,11 @@ export async function verifyUploadedProductImages(
     return { verifiedRemotely: false };
   }
 
+  const newImages = images.filter((img) => !existingPublicIds.has(img.publicId.trim()));
+  if (newImages.length === 0) {
+    return { verifiedRemotely: false, verifiedCount: 0 };
+  }
+
   const fetchResource =
     resourceFetcher ||
     (isCloudinaryConfigured(config) && !config.isTest
@@ -266,6 +271,13 @@ export async function verifyUploadedProductImages(
       : null);
 
   if (!fetchResource) {
+    if (!config.isTest) {
+      throw new ApiError(
+        503,
+        'Cloudinary is not configured to verify uploaded image metadata',
+        'CLOUDINARY_NOT_CONFIGURED'
+      );
+    }
     return { verifiedRemotely: false };
   }
 
@@ -276,9 +288,8 @@ export async function verifyUploadedProductImages(
   const userFolder = getUserAssetFolder(config, user._id);
   let verifiedCount = 0;
 
-  for (const img of images) {
+  for (const img of newImages) {
     const publicId = img.publicId.trim();
-    if (existingPublicIds.has(publicId)) continue;
 
     let resource;
     try {
@@ -292,10 +303,12 @@ export async function verifyUploadedProductImages(
           'IMAGE_ASSET_NOT_FOUND'
         );
       }
-      // Scoped keys without Admin Read permission return 403 on api.resource — do not
-      // force Master Admin/global read access just to validate metadata.
       if (httpCode === 403) {
-        return { verifiedRemotely: false, reason: 'missing_read_permission' };
+        throw new ApiError(
+          403,
+          'Cloudinary denied permission to verify uploaded image metadata',
+          'CLOUDINARY_VERIFICATION_FORBIDDEN'
+        );
       }
       throw new ApiError(
         502,
