@@ -34,10 +34,18 @@ const shippingAddressSchema = z
   })
   .strict();
 
-// Strictly accepts ONLY shippingAddress — rejects client prices, totals, currency, items, or userId.
+// Strictly accepts shippingAddress + optional durable checkoutAttemptId — rejects
+// client prices, totals, currency, items, or userId.
 export const createRazorpayOrderSchema = z
   .object({
     shippingAddress: shippingAddressSchema,
+    checkoutAttemptId: z
+      .string()
+      .trim()
+      .min(8, 'checkoutAttemptId must be at least 8 characters')
+      .max(80, 'checkoutAttemptId cannot exceed 80 characters')
+      .regex(/^[A-Za-z0-9_-]+$/, 'checkoutAttemptId must be alphanumeric, hyphen, or underscore')
+      .optional(),
   })
   .strict();
 

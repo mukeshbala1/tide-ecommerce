@@ -53,8 +53,19 @@ export function CheckoutPage() {
   const [statusMessage, setStatusMessage] = useState(null);
   const [stage, setStage] = useState('idle'); // idle | creating | paying | verifying
 
-  // Synchronous submission lock preventing double clicks or duplicate Razorpay orders
+  // Synchronous submission lock + durable idempotency key per checkout attempt
   const submitLockRef = useRef(false);
+  const attemptIdRef = useRef('');
+
+  const getOrCreateAttemptId = () => {
+    if (!attemptIdRef.current) {
+      attemptIdRef.current =
+        typeof crypto !== 'undefined' && crypto.randomUUID
+          ? crypto.randomUUID()
+          : `chk_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
+    }
+    return attemptIdRef.current;
+  };
 
   const setField = (key, value) => {
     setAddress((prev) => ({ ...prev, [key]: value }));
@@ -110,7 +121,12 @@ export function CheckoutPage() {
         postalCode: address.postalCode.trim(),
       };
 
-      const orderRes = await orderService.createCheckoutOrder(cleanedAddress, { token });
+      const attemptId = getOrCreateAttemptId();
+      const orderRes = await orderService.createCheckoutOrder(
+        cleanedAddress,
+        attemptId,
+        { token }
+      );
       const { order, checkout } = orderRes;
       const publicKey = checkout.keyId || import.meta.env.VITE_RAZORPAY_KEY_ID;
 
@@ -180,7 +196,8 @@ export function CheckoutPage() {
             );
 
             // Sync live cart strictly from backend after verified order creation
-            await refreshCart().catch(() => {});
+            attemptIdRef.current = '';
+            await refreshCart().catch(() => { });
 
             if (verifyRes.needsReconciliation) {
               toast.info(
@@ -220,7 +237,7 @@ export function CheckoutPage() {
             },
             { token }
           );
-        } catch {}
+        } catch { }
         setStatusMessage({
           variant: 'error',
           title: 'Payment failed',
@@ -315,11 +332,10 @@ export function CheckoutPage() {
         <div
           role="status"
           aria-live="polite"
-          className={`mb-6 p-4 rounded-lg border text-supporting ${
-            statusMessage.variant === 'error'
+          className={`mb-6 p-4 rounded-lg border text-supporting ${statusMessage.variant === 'error'
               ? 'bg-tide-danger-soft border-tide-danger-border text-tide-danger'
               : 'bg-tide-accent-soft/70 border-tide-accent/40 text-tide-secondary'
-          }`}
+            }`}
         >
           <p className="font-semibold">{statusMessage.title}</p>
           <p className="mt-1 opacity-90">{statusMessage.body}</p>
@@ -345,7 +361,7 @@ export function CheckoutPage() {
               <Input
                 label="Full Name"
                 autoComplete="name"
-                placeholder="Riya Sharma"
+                placeholder="Mukesh Bala"
                 value={address.fullName}
                 onChange={(e) => setField('fullName', e.target.value)}
                 error={errors.fullName}
@@ -389,7 +405,7 @@ export function CheckoutPage() {
               <Input
                 label="City"
                 autoComplete="address-level2"
-                placeholder="Mumbai"
+                placeholder="Jharkhand"
                 value={address.city}
                 onChange={(e) => setField('city', e.target.value)}
                 error={errors.city}
@@ -399,7 +415,7 @@ export function CheckoutPage() {
               <Input
                 label="State"
                 autoComplete="address-level1"
-                placeholder="Maharashtra"
+                placeholder="Baharagora"
                 value={address.state}
                 onChange={(e) => setField('state', e.target.value)}
                 error={errors.state}
@@ -409,7 +425,7 @@ export function CheckoutPage() {
               <Input
                 label="PIN Code"
                 autoComplete="postal-code"
-                placeholder="400001"
+                placeholder="832101"
                 value={address.postalCode}
                 onChange={(e) =>
                   setField('postalCode', e.target.value.replace(/\D/g, '').slice(0, 6))
@@ -433,10 +449,10 @@ export function CheckoutPage() {
                 {stage === 'creating'
                   ? 'Preparing Order...'
                   : stage === 'paying'
-                  ? 'Awaiting Razorpay...'
-                  : stage === 'verifying'
-                  ? 'Verifying Payment...'
-                  : `Pay Securely ${formatPaiseToINR(subtotalPaise)}`}
+                    ? 'Awaiting Razorpay...'
+                    : stage === 'verifying'
+                      ? 'Verifying Payment...'
+                      : `Pay Securely ${formatPaiseToINR(subtotalPaise)}`}
               </Button>
               <Link to="/products">
                 <Button variant="outline" size="lg" disabled={busy} className="w-full sm:w-auto">

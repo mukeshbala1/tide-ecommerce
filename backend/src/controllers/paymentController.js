@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import mongoose from 'mongoose';
 import {
   assertRazorpayTestModeConfig,
   getRazorpayClient,
@@ -6,6 +7,10 @@ import {
 } from '../config/razorpay.js';
 import { Cart, Order, Product } from '../models/index.js';
 import { ApiError } from '../utils/ApiError.js';
+import {
+  assertOrderTransition,
+  assertPaymentTransition,
+} from '../utils/orderTransitions.js';
 import { sendSuccess } from '../utils/response.js';
 
 const MIN_RAZORPAY_AMOUNT_PAISE = 100; // ₹1.00
@@ -21,6 +26,8 @@ export function toOrderDto(doc) {
   return {
     id: json.id || json._id?.toString(),
     orderNumber: json.orderNumber,
+    checkoutAttemptId: json.checkoutAttemptId || null,
+    checkoutCreationState: json.checkoutCreationState || 'ready',
     currency: json.currency,
     totalAmountPaise: json.totalAmountPaise,
     totalAmountRupees:
@@ -57,11 +64,12 @@ export function toOrderDto(doc) {
 }
 
 /**
- * Decrements ONLY the purchased quantities from the customer's cart, preserving
- * any unrelated products or additional quantities added during checkout.
+ * Inside an active MongoDB transaction session, deducts ONLY the purchased quantities
+ * from the customer's cart, preserving unrelated products and additional quantities
+ * added concurrently. MongoDB OCC retries the entire transaction on write conflict.
  */
-async function clearPurchasedQuantitiesFromCart(userId, purchasedItems) {
-  const cart = await Cart.findOne({ user: userId });
+async function clearPurchasedQuantitiesInSession(userId, purchasedItems, session) {
+  const cart = await Cart.findOne({ user: userId }).session(session);
   if (!cart || cart.items.length === 0) return;
 
   const purchasedMap = new Map(
@@ -79,156 +87,172 @@ async function clearPurchasedQuantitiesFromCart(userId, purchasedItems) {
   }
 
   cart.items = nextItems;
-  await cart.save();
+  await cart.save({ session });
 }
 
 /**
- * Finalizes a captured payment with:
- * - Atomic conditional stock deduction in deterministic product-ID order
- * - Full rollback compensation on any concurrent stock shortfall
- * - Exactly-once Order status flip (`inventoryDeducted: false -> true`)
- * - Preservation of captured payment record even if stock sold out mid-payment
- * - Targeted cart cleanup strictly after order finalization
+ * Transaction-safe, exactly-once finalization of a captured Razorpay payment.
+ *
+ * Strictly executes inside a MongoDB replica-set transaction (`session.withTransaction`):
+ * 1. NEVER performs external Razorpay API calls inside the retryable transaction callback.
+ * 2. NEVER silently falls back to unsafe non-transactional updates.
+ * 3. Atomically coordinates conditional stock updates, cart quantity cleanup,
+ *    `cartCleared`, `inventoryDeducted`, `paymentStatus`, and `orderStatus`.
+ * 4. If stock falls short for ANY item, reverts all partial decrements inside the same
+ *    transaction and atomically records `paymentStatus: 'paid'`, `orderStatus: 'pending'`,
+ *    and `fulfillmentIssue: 'insufficient_stock_after_capture'` for manual review.
  */
-async function finalizeCapturedOrder({ order, paymentInfo, signatureVerified }) {
-  // Fast idempotency check
-  const fresh = await Order.findById(order._id);
-  if (!fresh) {
-    throw new ApiError(404, 'Order record not found', 'ORDER_NOT_FOUND');
-  }
-  if (fresh.paymentStatus === 'paid') {
-    if (
-      fresh.payment?.razorpayPaymentId &&
-      fresh.payment.razorpayPaymentId !== paymentInfo.id
-    ) {
-      throw new ApiError(
-        409,
-        'This order has already been paid with a different payment ID',
-        'ORDER_ALREADY_PAID'
-      );
-    }
-    return { order: fresh, alreadyProcessed: true };
-  }
+async function finalizeCapturedOrderInTransaction({
+  orderId,
+  paymentInfo,
+  signatureVerified,
+  testHooks = null,
+}) {
+  const session = await mongoose.startSession();
+  let outcome = null;
 
-  // Ensure payment ID is not bound to another order
-  const existingPaymentOwner = await Order.findOne({
-    _id: { $ne: fresh._id },
-    'payment.razorpayPaymentId': paymentInfo.id,
-  }).lean();
-  if (existingPaymentOwner) {
-    throw new ApiError(
-      409,
-      'This Razorpay payment ID is already associated with another order',
-      'DUPLICATE_PAYMENT_ID'
-    );
-  }
-
-  // Deduct stock conditionally in deterministic sorted order to prevent deadlocks
-  const sortedItems = [...fresh.items].sort((a, b) =>
-    a.product.toString().localeCompare(b.product.toString())
-  );
-
-  const decremented = [];
-  let stockShortfallItem = null;
-
-  for (const item of sortedItems) {
-    const updatedProduct = await Product.findOneAndUpdate(
-      {
-        _id: item.product,
-        isActive: true,
-        stock: { $gte: item.quantity },
-      },
-      { $inc: { stock: -item.quantity } },
-      { returnDocument: 'after' }
-    );
-
-    if (!updatedProduct) {
-      stockShortfallItem = item;
-      break;
-    }
-    decremented.push({ productId: item.product, quantity: item.quantity });
-  }
-
-  const rollbackDecrements = async () => {
-    for (const d of decremented) {
-      await Product.updateOne({ _id: d.productId }, { $inc: { stock: d.quantity } });
-    }
-  };
-
-  if (stockShortfallItem) {
-    // Roll back partial deductions immediately so inventory stays strictly consistent.
-    await rollbackDecrements();
-
-    // Preserve the genuinely captured payment honestly for reconciliation/manual refund.
-    const capturedRecord = await Order.findOneAndUpdate(
-      {
-        _id: fresh._id,
-        paymentStatus: { $in: ['pending', 'failed'] },
-        inventoryDeducted: false,
-      },
-      {
-        $set: {
-          paymentStatus: 'paid',
-          orderStatus: 'pending',
-          inventoryDeducted: false,
-          fulfillmentIssue: 'insufficient_stock_after_capture',
-          'payment.razorpayPaymentId': paymentInfo.id,
-          'payment.signatureVerified': Boolean(signatureVerified),
-          'payment.verifiedAt': new Date(),
-          'payment.capturedAmountPaise': paymentInfo.amount,
-          'payment.method': paymentInfo.method || '',
-          'payment.failureReason': '',
-        },
-      },
-      { returnDocument: 'after' }
-    );
-
-    if (!capturedRecord) {
-      // Another concurrent verifier finalized first
-      const winner = await Order.findById(fresh._id);
-      return { order: winner, alreadyProcessed: true };
-    }
-
-    return {
-      order: capturedRecord,
-      alreadyProcessed: false,
-      fulfillmentIssue: 'insufficient_stock_after_capture',
-    };
-  }
-
-  // Atomically claim the order finalization strictly ONCE
-  let finalizedOrder;
   try {
-    finalizedOrder = await Order.findOneAndUpdate(
-      {
-        _id: fresh._id,
-        paymentStatus: { $in: ['pending', 'failed'] },
-        inventoryDeducted: false,
-      },
-      {
-        $set: {
-          paymentStatus: 'paid',
-          orderStatus: 'confirmed',
-          inventoryDeducted: true,
-          fulfillmentIssue: '',
-          'payment.razorpayPaymentId': paymentInfo.id,
-          'payment.signatureVerified': Boolean(signatureVerified),
-          'payment.verifiedAt': new Date(),
-          'payment.capturedAmountPaise': paymentInfo.amount,
-          'payment.method': paymentInfo.method || '',
-          'payment.failureReason': '',
-        },
-      },
-      { returnDocument: 'after' }
-    );
-  } catch (err) {
-    // Roll back stock immediately on unique-key race (duplicate razorpayPaymentId)
-    await rollbackDecrements();
-    if (err?.code === 11000) {
-      const winner = await Order.findById(fresh._id);
-      if (winner?.payment?.razorpayPaymentId === paymentInfo.id) {
-        return { order: winner, alreadyProcessed: true };
+    await session.withTransaction(async () => {
+      // Reset per-attempt outcome cleanly on any MongoDB transient retry
+      outcome = null;
+
+      const fresh = await Order.findById(orderId).session(session);
+      if (!fresh) {
+        throw new ApiError(404, 'Order record not found', 'ORDER_NOT_FOUND');
       }
+
+      // Idempotent path inside the transaction — preserves fulfillmentIssue reporting!
+      if (fresh.paymentStatus === 'paid') {
+        if (
+          fresh.payment?.razorpayPaymentId &&
+          fresh.payment.razorpayPaymentId !== paymentInfo.id
+        ) {
+          throw new ApiError(
+            409,
+            'This order has already been paid with a different payment ID',
+            'ORDER_ALREADY_PAID'
+          );
+        }
+        outcome = {
+          order: fresh,
+          alreadyProcessed: true,
+          fulfillmentIssue: fresh.fulfillmentIssue || '',
+        };
+        return;
+      }
+
+      // Validate explicit payment state transition (pending|failed -> paid)
+      assertPaymentTransition(fresh.paymentStatus, 'paid');
+
+      // Prevent binding one Razorpay payment ID to two different orders
+      const duplicatePaymentOwner = await Order.findOne({
+        _id: { $ne: fresh._id },
+        'payment.razorpayPaymentId': paymentInfo.id,
+      })
+        .session(session)
+        .lean();
+      if (duplicatePaymentOwner) {
+        throw new ApiError(
+          409,
+          'This Razorpay payment ID is already associated with another order',
+          'DUPLICATE_PAYMENT_ID'
+        );
+      }
+
+      // Conditional stock deduction in deterministic product-ID order to avoid deadlocks
+      const sortedItems = [...fresh.items].sort((a, b) =>
+        a.product.toString().localeCompare(b.product.toString())
+      );
+
+      const decremented = [];
+      let stockShortfallItem = null;
+
+      for (const item of sortedItems) {
+        const updatedProduct = await Product.findOneAndUpdate(
+          {
+            _id: item.product,
+            isActive: true,
+            stock: { $gte: item.quantity },
+          },
+          { $inc: { stock: -item.quantity } },
+          { session, returnDocument: 'after' }
+        );
+
+        if (!updatedProduct) {
+          stockShortfallItem = item;
+          break;
+        }
+        decremented.push({ productId: item.product, quantity: item.quantity });
+      }
+
+      if (stockShortfallItem) {
+        // Undo partial decrements inside the same transaction so zero stock is lost
+        for (const d of decremented) {
+          await Product.updateOne(
+            { _id: d.productId },
+            { $inc: { stock: d.quantity } },
+            { session }
+          );
+        }
+
+        fresh.paymentStatus = 'paid';
+        fresh.orderStatus = 'pending';
+        fresh.inventoryDeducted = false;
+        fresh.cartCleared = false;
+        fresh.fulfillmentIssue = 'insufficient_stock_after_capture';
+        fresh.payment.razorpayPaymentId = paymentInfo.id;
+        fresh.payment.signatureVerified = Boolean(signatureVerified);
+        fresh.payment.verifiedAt = new Date();
+        fresh.payment.capturedAmountPaise = paymentInfo.amount;
+        fresh.payment.method = paymentInfo.method || '';
+        fresh.payment.failureReason = '';
+        await fresh.save({ session });
+
+        outcome = {
+          order: fresh,
+          alreadyProcessed: false,
+          fulfillmentIssue: 'insufficient_stock_after_capture',
+        };
+        return;
+      }
+
+      // Optional test-only fault injection hook to verify full atomic rollback
+      if (testHooks?.afterStockDecrement) {
+        await testHooks.afterStockDecrement({ orderId: fresh._id, session });
+      }
+
+      // Clear ONLY purchased quantities BEFORE marking cartCleared = true, atomically
+      await clearPurchasedQuantitiesInSession(fresh.user, fresh.items, session);
+
+      // Optional test-only fault injection hook simulating crash during cart cleanup
+      if (testHooks?.afterCartCleanup) {
+        await testHooks.afterCartCleanup({ orderId: fresh._id, session });
+      }
+
+      assertOrderTransition(fresh.orderStatus, 'confirmed', { fulfillmentIssue: '' });
+
+      fresh.paymentStatus = 'paid';
+      fresh.orderStatus = 'confirmed';
+      fresh.inventoryDeducted = true;
+      fresh.cartCleared = true;
+      fresh.fulfillmentIssue = '';
+      fresh.payment.razorpayPaymentId = paymentInfo.id;
+      fresh.payment.signatureVerified = Boolean(signatureVerified);
+      fresh.payment.verifiedAt = new Date();
+      fresh.payment.capturedAmountPaise = paymentInfo.amount;
+      fresh.payment.method = paymentInfo.method || '';
+      fresh.payment.failureReason = '';
+      await fresh.save({ session });
+
+      outcome = {
+        order: fresh,
+        alreadyProcessed: false,
+        fulfillmentIssue: '',
+      };
+    });
+  } catch (err) {
+    if (err instanceof ApiError) throw err;
+    if (err?.code === 11000) {
       throw new ApiError(
         409,
         'Duplicate Razorpay payment identifier rejected',
@@ -236,51 +260,106 @@ async function finalizeCapturedOrder({ order, paymentInfo, signatureVerified }) 
       );
     }
     throw err;
+  } finally {
+    await session.endSession();
   }
 
-  if (!finalizedOrder) {
-    // Another concurrent verification won the atomic claim — undo our stock decrements!
-    await rollbackDecrements();
-    const winner = await Order.findById(fresh._id);
-    if (
-      winner?.payment?.razorpayPaymentId &&
-      winner.payment.razorpayPaymentId !== paymentInfo.id
-    ) {
-      throw new ApiError(
-        409,
-        'Order was already paid with a different payment ID',
-        'ORDER_ALREADY_PAID'
-      );
-    }
-    return { order: winner, alreadyProcessed: true };
-  }
-
-  // Clear ONLY purchased quantities from the user's cart strictly once
-  const claimedCartClear = await Order.findOneAndUpdate(
-    { _id: finalizedOrder._id, cartCleared: false },
-    { $set: { cartCleared: true } },
-    { returnDocument: 'after' }
-  );
-  if (claimedCartClear) {
-    await clearPurchasedQuantitiesFromCart(finalizedOrder.user, finalizedOrder.items);
-    finalizedOrder = claimedCartClear;
-  }
-
-  return { order: finalizedOrder, alreadyProcessed: false };
+  return outcome;
 }
 
-export function createPaymentController(config, { razorpayClient = null } = {}) {
+function isAmbiguousGatewayError(err) {
+  const status = err?.statusCode || err?.error?.http_code;
+  if (typeof status === 'number' && status >= 400 && status < 500) {
+    return false;
+  }
+  return true;
+}
+
+function buildCheckoutPayload(orderDoc, config) {
+  return {
+    order: toOrderDto(orderDoc),
+    checkout: {
+      keyId: config.razorpay.keyId,
+      razorpayOrderId: orderDoc.payment.razorpayOrderId,
+      amountPaise: orderDoc.totalAmountPaise,
+      currency: orderDoc.currency,
+      orderNumber: orderDoc.orderNumber,
+      checkoutAttemptId: orderDoc.checkoutAttemptId || null,
+      mode: 'test',
+    },
+  };
+}
+
+export function createPaymentController(
+  config,
+  { razorpayClient = null, testHooks = null } = {}
+) {
   /**
    * POST /api/payments/razorpay/order
-   * Creates an authoritative pending Order snapshot & genuine Razorpay Test Mode order.
+   * Durable, customer-scoped checkout attempt idempotency:
+   * - Persists `checkoutCreationState: 'initializing'` BEFORE calling Razorpay.
+   * - Reuses existing `'ready'` pending checkout on retry without spawning duplicate gateway orders.
+   * - Rejects concurrent `'initializing'` duplicates cleanly (`409`).
+   * - Marks unexpected timeouts as `'ambiguous'` rather than silently duplicating payable orders.
    */
   async function createRazorpayOrder(req, res) {
     if (!razorpayClient) {
       assertRazorpayTestModeConfig(config);
     }
 
-    const { shippingAddress } = req.body;
+    const { shippingAddress, checkoutAttemptId } = req.body;
     const userId = req.user._id;
+    const attemptId =
+      checkoutAttemptId || `chk_${crypto.randomBytes(12).toString('hex')}`;
+
+    // Check existing checkout attempt belonging strictly to this user
+    if (checkoutAttemptId) {
+      const existing = await Order.findOne({
+        user: userId,
+        checkoutAttemptId,
+      });
+
+      if (existing) {
+        if (existing.paymentStatus === 'paid') {
+          throw new ApiError(
+            409,
+            'This checkout attempt has already been paid',
+            'CHECKOUT_ALREADY_PAID'
+          );
+        }
+        if (
+          existing.checkoutCreationState === 'ready' &&
+          existing.payment?.razorpayOrderId
+        ) {
+          return sendSuccess(
+            res,
+            200,
+            { ...buildCheckoutPayload(existing, config), reused: true },
+            'Existing pending checkout reused'
+          );
+        }
+        if (existing.checkoutCreationState === 'initializing') {
+          throw new ApiError(
+            409,
+            'Checkout order creation is already in progress. Please wait.',
+            'CHECKOUT_IN_PROGRESS'
+          );
+        }
+        if (existing.checkoutCreationState === 'ambiguous') {
+          throw new ApiError(
+            409,
+            'Previous checkout creation timed out ambiguously. Please check My Orders before starting a new attempt.',
+            'CHECKOUT_OUTCOME_AMBIGUOUS'
+          );
+        }
+        // Only definitively 'failed' attempts can be explicitly superseded via a fresh attemptId
+        throw new ApiError(
+          409,
+          'Previous checkout attempt failed during gateway order creation. Start a new checkout attempt to retry.',
+          'CHECKOUT_ATTEMPT_FAILED'
+        );
+      }
+    }
 
     const cart = await Cart.findOne({ user: userId }).lean();
     if (!cart || !Array.isArray(cart.items) || cart.items.length === 0) {
@@ -336,6 +415,48 @@ export function createPaymentController(config, { razorpayClient = null } = {}) 
     }
 
     const orderNumber = generateOrderNumber();
+
+    // Persist durable checkout attempt BEFORE calling external Razorpay gateway
+    let pendingOrder;
+    try {
+      pendingOrder = await Order.create({
+        orderNumber,
+        checkoutAttemptId: attemptId,
+        checkoutCreationState: 'initializing',
+        user: userId,
+        items: orderItems,
+        currency: 'INR',
+        totalAmountPaise,
+        shippingAddress,
+        payment: {
+          provider: 'razorpay',
+          signatureVerified: false,
+        },
+        paymentStatus: 'pending',
+        orderStatus: 'pending',
+        inventoryDeducted: false,
+        cartCleared: false,
+      });
+    } catch (err) {
+      if (err?.code === 11000 && checkoutAttemptId) {
+        const winner = await Order.findOne({ user: userId, checkoutAttemptId });
+        if (winner?.checkoutCreationState === 'ready' && winner.payment?.razorpayOrderId) {
+          return sendSuccess(
+            res,
+            200,
+            { ...buildCheckoutPayload(winner, config), reused: true },
+            'Existing pending checkout reused'
+          );
+        }
+        throw new ApiError(
+          409,
+          'Checkout order creation is already in progress for this attempt.',
+          'CHECKOUT_IN_PROGRESS'
+        );
+      }
+      throw err;
+    }
+
     const rzp = getRazorpayClient(config, razorpayClient);
 
     let rzpOrder;
@@ -347,15 +468,48 @@ export function createPaymentController(config, { razorpayClient = null } = {}) 
         notes: {
           orderNumber,
           userId: userId.toString(),
+          checkoutAttemptId: attemptId,
         },
       });
     } catch (err) {
-      const msg =
-        err?.error?.description || 'Failed to create payment order with Razorpay';
-      throw new ApiError(502, msg, 'RAZORPAY_ORDER_FAILED');
+      const ambiguous = isAmbiguousGatewayError(err);
+      await Order.updateOne(
+        { _id: pendingOrder._id, checkoutCreationState: 'initializing' },
+        {
+          $set: {
+            checkoutCreationState: ambiguous ? 'ambiguous' : 'failed',
+            'payment.failureReason':
+              err?.error?.description ||
+              (ambiguous
+                ? 'Gateway order creation timed out ambiguously'
+                : 'Gateway rejected order creation'),
+          },
+        }
+      );
+
+      throw new ApiError(
+        ambiguous ? 504 : 502,
+        ambiguous
+          ? 'Payment gateway timed out. Please check My Orders before retrying checkout.'
+          : err?.error?.description || 'Failed to create payment order with Razorpay',
+        ambiguous ? 'RAZORPAY_ORDER_TIMEOUT' : 'RAZORPAY_ORDER_FAILED'
+      );
     }
 
-    if (!rzpOrder?.id || rzpOrder.amount !== totalAmountPaise || rzpOrder.currency !== 'INR') {
+    if (
+      !rzpOrder?.id ||
+      rzpOrder.amount !== totalAmountPaise ||
+      rzpOrder.currency !== 'INR'
+    ) {
+      await Order.updateOne(
+        { _id: pendingOrder._id, checkoutCreationState: 'initializing' },
+        {
+          $set: {
+            checkoutCreationState: 'ambiguous',
+            'payment.failureReason': 'Unexpected Razorpay order payload',
+          },
+        }
+      );
       throw new ApiError(
         502,
         'Razorpay returned an unexpected order payload',
@@ -363,46 +517,21 @@ export function createPaymentController(config, { razorpayClient = null } = {}) 
       );
     }
 
-    const pendingOrder = await Order.create({
-      orderNumber,
-      user: userId,
-      items: orderItems,
-      currency: 'INR',
-      totalAmountPaise,
-      shippingAddress,
-      payment: {
-        provider: 'razorpay',
-        razorpayOrderId: rzpOrder.id,
-        signatureVerified: false,
-      },
-      paymentStatus: 'pending',
-      orderStatus: 'pending',
-      inventoryDeducted: false,
-      cartCleared: false,
-    });
+    pendingOrder.checkoutCreationState = 'ready';
+    pendingOrder.payment.razorpayOrderId = rzpOrder.id;
+    await pendingOrder.save();
 
     return sendSuccess(
       res,
       201,
-      {
-        order: toOrderDto(pendingOrder),
-        checkout: {
-          keyId: config.razorpay.keyId,
-          razorpayOrderId: rzpOrder.id,
-          amountPaise: totalAmountPaise,
-          currency: 'INR',
-          orderNumber,
-          mode: 'test',
-        },
-      },
+      { ...buildCheckoutPayload(pendingOrder, config), reused: false },
       'Razorpay checkout order created'
     );
   }
 
   /**
    * POST /api/payments/razorpay/verify
-   * Constant-time HMAC SHA-256 verification + authoritative Razorpay payment fetch
-   * + atomic exactly-once inventory deduction + targeted cart cleanup.
+   * External Razorpay verification runs strictly OUTSIDE the retryable MongoDB transaction.
    */
   async function verifyRazorpayPayment(req, res) {
     if (!razorpayClient) {
@@ -415,7 +544,6 @@ export function createPaymentController(config, { razorpayClient = null } = {}) 
     if (!order) {
       throw new ApiError(404, 'Checkout order not found', 'ORDER_NOT_FOUND');
     }
-
     if (order.user.toString() !== req.user._id.toString()) {
       throw new ApiError(
         403,
@@ -439,21 +567,28 @@ export function createPaymentController(config, { razorpayClient = null } = {}) 
       );
     }
 
-    // Idempotent fast path if already verified with same payment ID
+    // Fast idempotent path — ALWAYS preserves fulfillmentIssue / needsReconciliation!
     if (
       order.paymentStatus === 'paid' &&
       order.payment.razorpayPaymentId === razorpay_payment_id &&
       order.payment.signatureVerified
     ) {
+      const hasIssue = Boolean(order.fulfillmentIssue);
       return sendSuccess(
         res,
         200,
-        { order: toOrderDto(order), alreadyProcessed: true },
-        'Payment already verified'
+        {
+          order: toOrderDto(order),
+          alreadyProcessed: true,
+          needsReconciliation: hasIssue,
+        },
+        hasIssue
+          ? 'Payment already verified — manual fulfillment review still required.'
+          : 'Payment already verified'
       );
     }
 
-    // Fetch authoritative payment state directly from Razorpay
+    // Authoritative external Razorpay fetch (strictly outside DB transaction)
     const rzp = getRazorpayClient(config, razorpayClient);
     let paymentInfo;
     try {
@@ -492,8 +627,9 @@ export function createPaymentController(config, { razorpayClient = null } = {}) 
     }
 
     if (paymentInfo.status === 'failed') {
+      // Atomic conditional update — never overwrites an already-paid order
       await Order.updateOne(
-        { _id: order._id, paymentStatus: { $ne: 'paid' } },
+        { _id: order._id, paymentStatus: { $in: ['pending', 'failed'] } },
         {
           $set: {
             paymentStatus: 'failed',
@@ -517,69 +653,90 @@ export function createPaymentController(config, { razorpayClient = null } = {}) 
       );
     }
 
-    const result = await finalizeCapturedOrder({
-      order,
+    const result = await finalizeCapturedOrderInTransaction({
+      orderId: order._id,
       paymentInfo,
       signatureVerified: true,
+      testHooks,
     });
 
-    if (result.fulfillmentIssue) {
-      return sendSuccess(
-        res,
-        200,
-        {
-          order: toOrderDto(result.order),
-          alreadyProcessed: result.alreadyProcessed,
-          needsReconciliation: true,
-        },
-        'Payment captured, but stock became unavailable. Recorded for reconciliation and refund review.'
-      );
-    }
-
+    const hasIssue = Boolean(result.fulfillmentIssue || result.order.fulfillmentIssue);
     return sendSuccess(
       res,
       200,
       {
         order: toOrderDto(result.order),
         alreadyProcessed: result.alreadyProcessed,
+        needsReconciliation: hasIssue,
       },
-      result.alreadyProcessed ? 'Order already confirmed' : 'Payment verified and order confirmed'
+      hasIssue
+        ? 'Payment captured, but stock became unavailable. Preserved for reconciliation and refund review.'
+        : result.alreadyProcessed
+        ? 'Order already confirmed'
+        : 'Payment verified and order confirmed'
     );
   }
 
   /**
    * POST /api/payments/razorpay/failed
-   * Records cancelled or failed payment attempts honestly without clearing cart or touching stock.
+   * Uses atomic conditional update so a delayed failure/cancel callback can NEVER
+   * overwrite an already verified `paid` order. Never touches cart or stock.
    */
   async function recordPaymentFailure(req, res) {
     const { razorpay_order_id, reason, cancelled } = req.body;
-    const order = await Order.findOne({ 'payment.razorpayOrderId': razorpay_order_id });
+    const existing = await Order.findOne({ 'payment.razorpayOrderId': razorpay_order_id });
 
-    if (!order) {
+    if (!existing) {
       throw new ApiError(404, 'Checkout order not found', 'ORDER_NOT_FOUND');
     }
-    if (order.user.toString() !== req.user._id.toString()) {
+    if (existing.user.toString() !== req.user._id.toString()) {
       throw new ApiError(403, 'Forbidden', 'FORBIDDEN_ORDER_OWNERSHIP');
     }
-    if (order.paymentStatus === 'paid') {
-      return sendSuccess(res, 200, { order: toOrderDto(order) }, 'Order is already paid');
-    }
 
-    order.paymentStatus = cancelled ? 'pending' : 'failed';
-    order.payment.failureReason = reason;
-    await order.save();
+    const updated = await Order.findOneAndUpdate(
+      {
+        _id: existing._id,
+        user: req.user._id,
+        paymentStatus: { $in: ['pending', 'failed'] },
+      },
+      {
+        $set: {
+          paymentStatus: cancelled ? 'pending' : 'failed',
+          'payment.failureReason': reason,
+        },
+      },
+      { returnDocument: 'after' }
+    );
+
+    if (!updated) {
+      // Order transitioned to paid/refunded concurrently — preserve it untouched!
+      const current = await Order.findById(existing._id);
+      return sendSuccess(
+        res,
+        200,
+        {
+          order: toOrderDto(current),
+          ignoredStaleFailure: true,
+          needsReconciliation: Boolean(current?.fulfillmentIssue),
+        },
+        'Order is already finalized; delayed failure callback ignored'
+      );
+    }
 
     return sendSuccess(
       res,
       200,
-      { order: toOrderDto(order) },
-      cancelled ? 'Payment cancelled — cart preserved' : 'Payment failure recorded — cart preserved'
+      { order: toOrderDto(updated), ignoredStaleFailure: false },
+      cancelled
+        ? 'Payment cancelled — cart preserved'
+        : 'Payment failure recorded — cart preserved'
     );
   }
 
   /**
    * POST /api/payments/razorpay/reconcile/:orderId
-   * Recovers a captured Razorpay payment whose client verification callback was interrupted.
+   * Recovers a captured Razorpay payment whose client callback was interrupted.
+   * External Razorpay call runs strictly outside the MongoDB transaction.
    */
   async function reconcileRazorpayOrder(req, res) {
     if (!razorpayClient) {
@@ -593,12 +750,31 @@ export function createPaymentController(config, { razorpayClient = null } = {}) 
     if (order.user.toString() !== req.user._id.toString() && req.user.role !== 'admin') {
       throw new ApiError(403, 'Forbidden', 'FORBIDDEN_ORDER_OWNERSHIP');
     }
+
+    // Preserve accurate fulfillmentIssue reporting on repeated reconciliation calls!
     if (order.paymentStatus === 'paid') {
+      const hasIssue = Boolean(order.fulfillmentIssue);
       return sendSuccess(
         res,
         200,
-        { order: toOrderDto(order), alreadyProcessed: true },
-        'Order payment is already verified'
+        {
+          order: toOrderDto(order),
+          reconciled: false,
+          alreadyProcessed: true,
+          needsReconciliation: hasIssue,
+        },
+        hasIssue
+          ? 'Payment verified, but manual fulfillment review is still required.'
+          : 'Order payment is already verified'
+      );
+    }
+
+    if (!order.payment?.razorpayOrderId) {
+      return sendSuccess(
+        res,
+        200,
+        { order: toOrderDto(order), reconciled: false },
+        'No Razorpay order ID is bound to this checkout attempt yet'
       );
     }
 
@@ -631,12 +807,14 @@ export function createPaymentController(config, { razorpayClient = null } = {}) 
       );
     }
 
-    const result = await finalizeCapturedOrder({
-      order,
+    const result = await finalizeCapturedOrderInTransaction({
+      orderId: order._id,
       paymentInfo: captured,
       signatureVerified: false, // Server-to-server authoritative Razorpay fetch
+      testHooks,
     });
 
+    const hasIssue = Boolean(result.fulfillmentIssue || result.order.fulfillmentIssue);
     return sendSuccess(
       res,
       200,
@@ -644,9 +822,11 @@ export function createPaymentController(config, { razorpayClient = null } = {}) 
         order: toOrderDto(result.order),
         reconciled: true,
         alreadyProcessed: result.alreadyProcessed,
-        needsReconciliation: Boolean(result.fulfillmentIssue),
+        needsReconciliation: hasIssue,
       },
-      'Captured payment reconciled successfully'
+      hasIssue
+        ? 'Captured payment recovered, but stock is unavailable — manual review required.'
+        : 'Captured payment reconciled successfully'
     );
   }
 

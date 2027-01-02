@@ -1,10 +1,13 @@
 import { apiRequest } from './api';
 
 export const orderService = {
-  createCheckoutOrder(shippingAddress, options = {}) {
+  createCheckoutOrder(shippingAddress, checkoutAttemptId, options = {}) {
+    const body = checkoutAttemptId
+      ? { shippingAddress, checkoutAttemptId }
+      : { shippingAddress };
     return apiRequest('/payments/razorpay/order', {
       method: 'POST',
-      body: { shippingAddress },
+      body,
       ...options,
     });
   },
