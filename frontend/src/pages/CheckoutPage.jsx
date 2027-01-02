@@ -22,6 +22,11 @@ import { useToast } from '../context/ToastContext';
 import { orderService } from '../services/orderService';
 import { loadRazorpayCheckoutScript } from '../services/razorpayLoader';
 import { formatPaiseToINR } from '../services/productService';
+import {
+  buildCheckoutFingerprint,
+  clearCheckoutAttemptId,
+  resolveCheckoutAttemptId,
+} from '../utils/checkoutAttempt';
 import { useDocumentTitle } from '../hooks/useDocumentTitle';
 
 export function CheckoutPage() {
@@ -53,19 +58,9 @@ export function CheckoutPage() {
   const [statusMessage, setStatusMessage] = useState(null);
   const [stage, setStage] = useState('idle'); // idle | creating | paying | verifying
 
-  // Synchronous submission lock + durable idempotency key per checkout attempt
+  // Synchronous submission lock preventing duplicate clicks within the same tick.
+  // Attempt ID persists in sessionStorage scoped to user.id + cart/address fingerprint.
   const submitLockRef = useRef(false);
-  const attemptIdRef = useRef('');
-
-  const getOrCreateAttemptId = () => {
-    if (!attemptIdRef.current) {
-      attemptIdRef.current =
-        typeof crypto !== 'undefined' && crypto.randomUUID
-          ? crypto.randomUUID()
-          : `chk_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
-    }
-    return attemptIdRef.current;
-  };
 
   const setField = (key, value) => {
     setAddress((prev) => ({ ...prev, [key]: value }));
@@ -121,7 +116,11 @@ export function CheckoutPage() {
         postalCode: address.postalCode.trim(),
       };
 
-      const attemptId = getOrCreateAttemptId();
+      const fingerprint = buildCheckoutFingerprint(items, cleanedAddress);
+      const { attemptId } = resolveCheckoutAttemptId({
+        userId: user?.id,
+        fingerprint,
+      });
       const orderRes = await orderService.createCheckoutOrder(
         cleanedAddress,
         attemptId,
@@ -196,7 +195,7 @@ export function CheckoutPage() {
             );
 
             // Sync live cart strictly from backend after verified order creation
-            attemptIdRef.current = '';
+            clearCheckoutAttemptId(user?.id);
             await refreshCart().catch(() => { });
 
             if (verifyRes.needsReconciliation) {
@@ -249,6 +248,14 @@ export function CheckoutPage() {
 
       razorpayInstance.open();
     } catch (err) {
+      if (
+        err?.code === 'CHECKOUT_SNAPSHOT_CHANGED' ||
+        err?.code === 'CHECKOUT_ATTEMPT_FAILED' ||
+        err?.code === 'CHECKOUT_ALREADY_PAID'
+      ) {
+        clearCheckoutAttemptId(user?.id);
+        await refreshCart().catch(() => {});
+      }
       setStatusMessage({
         variant: 'error',
         title: 'Unable to start checkout',
@@ -333,8 +340,8 @@ export function CheckoutPage() {
           role="status"
           aria-live="polite"
           className={`mb-6 p-4 rounded-lg border text-supporting ${statusMessage.variant === 'error'
-              ? 'bg-tide-danger-soft border-tide-danger-border text-tide-danger'
-              : 'bg-tide-accent-soft/70 border-tide-accent/40 text-tide-secondary'
+            ? 'bg-tide-danger-soft border-tide-danger-border text-tide-danger'
+            : 'bg-tide-accent-soft/70 border-tide-accent/40 text-tide-secondary'
             }`}
         >
           <p className="font-semibold">{statusMessage.title}</p>

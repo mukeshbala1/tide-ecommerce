@@ -302,6 +302,50 @@ describe('Checkout Creation & Idempotency (Mocked Provider + Replica Set)', () =
     assert.equal(retry.body.data.checkout.razorpayOrderId, first.body.data.checkout.razorpayOrderId);
     assert.equal(mockRzp._getCreateCalls(), 1);
 
+    // Replaying same checkoutAttemptId with a changed shipping address is rejected (409)
+    const addrMismatch = await request(app)
+      .post('/api/payments/razorpay/order')
+      .set('Authorization', `Bearer ${token}`)
+      .send({
+        shippingAddress: { ...VALID_ADDRESS, postalCode: '400002' },
+        checkoutAttemptId: attemptId,
+      });
+    assert.equal(addrMismatch.status, 409);
+    assert.equal(addrMismatch.body.error.code, 'CHECKOUT_SNAPSHOT_CHANGED');
+    assert.equal(mockRzp._getCreateCalls(), 1);
+
+    // Replaying same checkoutAttemptId after a cart quantity change is rejected (409)
+    await Cart.updateOne(
+      { user: buyer._id, 'items.product': prod._id },
+      { $set: { 'items.$.quantity': 3 } }
+    );
+    const cartMismatch = await request(app)
+      .post('/api/payments/razorpay/order')
+      .set('Authorization', `Bearer ${token}`)
+      .send({ shippingAddress: VALID_ADDRESS, checkoutAttemptId: attemptId });
+    assert.equal(cartMismatch.status, 409);
+    assert.equal(cartMismatch.body.error.code, 'CHECKOUT_SNAPSHOT_CHANGED');
+    assert.equal(mockRzp._getCreateCalls(), 1);
+
+    // Replaying same checkoutAttemptId after a live product price change is rejected (409)
+    await Cart.updateOne(
+      { user: buyer._id, 'items.product': prod._id },
+      { $set: { 'items.$.quantity': 2 } }
+    );
+    prod.pricePaise = 320000;
+    await prod.save();
+    const priceMismatch = await request(app)
+      .post('/api/payments/razorpay/order')
+      .set('Authorization', `Bearer ${token}`)
+      .send({ shippingAddress: VALID_ADDRESS, checkoutAttemptId: attemptId });
+    assert.equal(priceMismatch.status, 409);
+    assert.equal(priceMismatch.body.error.code, 'CHECKOUT_SNAPSHOT_CHANGED');
+    assert.equal(mockRzp._getCreateCalls(), 1);
+
+    // Restore qty & price so timeout test proceeds with exact original price
+    prod.pricePaise = 300000;
+    await prod.save();
+
     // Timeout during a new attempt marks record `ambiguous` and blocks silent duplicate creation
     const timeoutAttempt = 'attempt-timeout-0002';
     mockRzp._failNextCreate(new Error('ETIMEDOUT'));

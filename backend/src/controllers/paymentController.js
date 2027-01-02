@@ -290,6 +290,87 @@ function buildCheckoutPayload(orderDoc, config) {
   };
 }
 
+function normalizeAddressForCompare(addr = {}) {
+  return [
+    addr.fullName,
+    addr.phone,
+    addr.line1,
+    addr.line2,
+    addr.city,
+    addr.state,
+    addr.postalCode,
+  ]
+    .map((v) => String(v || '').trim())
+    .join('|');
+}
+
+function normalizeItemsForCompare(items = []) {
+  return [...items]
+    .map(
+      (it) =>
+        `${it.product.toString()}:${Number(it.quantity)}:${Number(it.unitPricePaise)}`
+    )
+    .sort()
+    .join('|');
+}
+
+async function buildAuthoritativeCartSnapshot(userId) {
+  const cart = await Cart.findOne({ user: userId }).lean();
+  if (!cart || !Array.isArray(cart.items) || cart.items.length === 0) {
+    throw new ApiError(400, 'Your cart is empty', 'EMPTY_CART');
+  }
+
+  const productIds = cart.items.map((item) => item.product);
+  const products = await Product.find({ _id: { $in: productIds } }).lean();
+  const productMap = new Map(products.map((p) => [p._id.toString(), p]));
+
+  const orderItems = [];
+  let totalAmountPaise = 0;
+
+  for (const entry of cart.items) {
+    const pid = entry.product.toString();
+    const product = productMap.get(pid);
+
+    if (!product || !product.isActive) {
+      throw new ApiError(
+        409,
+        'One or more products in your cart are no longer available',
+        'PRODUCT_UNAVAILABLE'
+      );
+    }
+    if (product.stock < entry.quantity) {
+      throw new ApiError(
+        409,
+        `Insufficient stock for "${product.name}". Only ${product.stock} available.`,
+        'INSUFFICIENT_STOCK'
+      );
+    }
+
+    const lineTotalPaise = product.pricePaise * entry.quantity;
+    totalAmountPaise += lineTotalPaise;
+
+    orderItems.push({
+      product: product._id,
+      owner: product.owner,
+      nameSnapshot: product.name,
+      imageSnapshot: product.images?.[0]?.url || '',
+      unitPricePaise: product.pricePaise,
+      quantity: entry.quantity,
+      lineTotalPaise,
+    });
+  }
+
+  if (totalAmountPaise < MIN_RAZORPAY_AMOUNT_PAISE) {
+    throw new ApiError(
+      400,
+      'Order total must be at least ₹1.00 for Razorpay checkout',
+      'AMOUNT_TOO_LOW'
+    );
+  }
+
+  return { orderItems, totalAmountPaise };
+}
+
 export function createPaymentController(
   config,
   { razorpayClient = null, testHooks = null } = {}
@@ -312,6 +393,9 @@ export function createPaymentController(
     const attemptId =
       checkoutAttemptId || `chk_${crypto.randomBytes(12).toString('hex')}`;
 
+    // Always compute live cart snapshot so reuse NEVER silently returns an outdated cart or address
+    const { orderItems, totalAmountPaise } = await buildAuthoritativeCartSnapshot(userId);
+
     // Check existing checkout attempt belonging strictly to this user
     if (checkoutAttemptId) {
       const existing = await Order.findOne({
@@ -325,17 +409,6 @@ export function createPaymentController(
             409,
             'This checkout attempt has already been paid',
             'CHECKOUT_ALREADY_PAID'
-          );
-        }
-        if (
-          existing.checkoutCreationState === 'ready' &&
-          existing.payment?.razorpayOrderId
-        ) {
-          return sendSuccess(
-            res,
-            200,
-            { ...buildCheckoutPayload(existing, config), reused: true },
-            'Existing pending checkout reused'
           );
         }
         if (existing.checkoutCreationState === 'initializing') {
@@ -352,66 +425,43 @@ export function createPaymentController(
             'CHECKOUT_OUTCOME_AMBIGUOUS'
           );
         }
-        // Only definitively 'failed' attempts can be explicitly superseded via a fresh attemptId
-        throw new ApiError(
-          409,
-          'Previous checkout attempt failed during gateway order creation. Start a new checkout attempt to retry.',
-          'CHECKOUT_ATTEMPT_FAILED'
-        );
+        if (existing.checkoutCreationState === 'failed') {
+          throw new ApiError(
+            409,
+            'Previous checkout attempt failed during gateway order creation. Start a new checkout attempt to retry.',
+            'CHECKOUT_ATTEMPT_FAILED'
+          );
+        }
+
+        // Verify live cart, prices, total, AND shipping address match identically before reuse
+        const sameItems =
+          normalizeItemsForCompare(existing.items) ===
+          normalizeItemsForCompare(orderItems);
+        const sameTotal = existing.totalAmountPaise === totalAmountPaise;
+        const sameAddress =
+          normalizeAddressForCompare(existing.shippingAddress) ===
+          normalizeAddressForCompare(shippingAddress);
+
+        if (!sameItems || !sameTotal || !sameAddress) {
+          throw new ApiError(
+            409,
+            'Your cart, prices, or shipping address changed since this checkout attempt started. Please start a fresh checkout.',
+            'CHECKOUT_SNAPSHOT_CHANGED'
+          );
+        }
+
+        if (
+          existing.checkoutCreationState === 'ready' &&
+          existing.payment?.razorpayOrderId
+        ) {
+          return sendSuccess(
+            res,
+            200,
+            { ...buildCheckoutPayload(existing, config), reused: true },
+            'Existing pending checkout reused'
+          );
+        }
       }
-    }
-
-    const cart = await Cart.findOne({ user: userId }).lean();
-    if (!cart || !Array.isArray(cart.items) || cart.items.length === 0) {
-      throw new ApiError(400, 'Your cart is empty', 'EMPTY_CART');
-    }
-
-    const productIds = cart.items.map((item) => item.product);
-    const products = await Product.find({ _id: { $in: productIds } }).lean();
-    const productMap = new Map(products.map((p) => [p._id.toString(), p]));
-
-    const orderItems = [];
-    let totalAmountPaise = 0;
-
-    for (const entry of cart.items) {
-      const pid = entry.product.toString();
-      const product = productMap.get(pid);
-
-      if (!product || !product.isActive) {
-        throw new ApiError(
-          409,
-          'One or more products in your cart are no longer available',
-          'PRODUCT_UNAVAILABLE'
-        );
-      }
-      if (product.stock < entry.quantity) {
-        throw new ApiError(
-          409,
-          `Insufficient stock for "${product.name}". Only ${product.stock} available.`,
-          'INSUFFICIENT_STOCK'
-        );
-      }
-
-      const lineTotalPaise = product.pricePaise * entry.quantity;
-      totalAmountPaise += lineTotalPaise;
-
-      orderItems.push({
-        product: product._id,
-        owner: product.owner,
-        nameSnapshot: product.name,
-        imageSnapshot: product.images?.[0]?.url || '',
-        unitPricePaise: product.pricePaise,
-        quantity: entry.quantity,
-        lineTotalPaise,
-      });
-    }
-
-    if (totalAmountPaise < MIN_RAZORPAY_AMOUNT_PAISE) {
-      throw new ApiError(
-        400,
-        'Order total must be at least ₹1.00 for Razorpay checkout',
-        'AMOUNT_TOO_LOW'
-      );
     }
 
     const orderNumber = generateOrderNumber();
@@ -441,6 +491,20 @@ export function createPaymentController(
       if (err?.code === 11000 && checkoutAttemptId) {
         const winner = await Order.findOne({ user: userId, checkoutAttemptId });
         if (winner?.checkoutCreationState === 'ready' && winner.payment?.razorpayOrderId) {
+          const sameItems =
+            normalizeItemsForCompare(winner.items) ===
+            normalizeItemsForCompare(orderItems);
+          const sameTotal = winner.totalAmountPaise === totalAmountPaise;
+          const sameAddress =
+            normalizeAddressForCompare(winner.shippingAddress) ===
+            normalizeAddressForCompare(shippingAddress);
+          if (!sameItems || !sameTotal || !sameAddress) {
+            throw new ApiError(
+              409,
+              'Your cart, prices, or shipping address changed since this checkout attempt started. Please start a fresh checkout.',
+              'CHECKOUT_SNAPSHOT_CHANGED'
+            );
+          }
           return sendSuccess(
             res,
             200,
