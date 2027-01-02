@@ -40,9 +40,10 @@ export function ProductCard({ product }) {
     }
 
     try {
-      const added = await toggleWishlist(product.id);
+      const outcome = await toggleWishlist(product.id);
+      if (outcome?.status !== 'ok') return;
       toast.success(
-        added ? 'Saved to wishlist' : 'Removed from wishlist',
+        outcome.added ? 'Saved to wishlist' : 'Removed from wishlist',
         product.name
       );
     } catch (err) {
@@ -63,7 +64,8 @@ export function ProductCard({ product }) {
     }
 
     try {
-      await addToCart(product.id, 1);
+      const updated = await addToCart(product.id, 1);
+      if (!updated) return;
       toast.success('Added to cart', product.name);
     } catch (err) {
       toast.error('Could not add to cart', err?.message || 'Please try again.');

@@ -9,6 +9,9 @@ import React, {
 } from 'react';
 import { useAuth } from './AuthContext';
 import { cartService } from '../services/cartService';
+import { createAsyncResourceCoordinator } from './asyncStateCoordinator';
+
+const CLEAR_LOCK_KEY = '__tide_cart_clear__';
 
 const EMPTY_CART = {
   items: [],
@@ -29,148 +32,89 @@ export function CartProvider({ children }) {
   const [cart, setCart] = useState(EMPTY_CART);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
-  const [clearing, setClearing] = useState(false);
   const [busyIds, setBusyIds] = useState(() => new Set());
 
-  const epochRef = useRef(0);
   const activeUserId = user?.id || '';
+  const tokenRef = useRef(token);
+  tokenRef.current = token;
 
-  const markBusy = useCallback((id, busy) => {
-    setBusyIds((prev) => {
-      const next = new Set(prev);
-      if (busy) next.add(id);
-      else next.delete(id);
-      return next;
+  const coordinatorRef = useRef(null);
+  if (!coordinatorRef.current) {
+    coordinatorRef.current = createAsyncResourceCoordinator({
+      emptyState: EMPTY_CART,
+      onStateChange: setCart,
+      onBusyChange: setBusyIds,
+      onLoadingChange: setLoading,
+      onErrorChange: setError,
     });
-  }, []);
+  }
 
-  const refreshCart = useCallback(async () => {
-    if (!isAuthenticated || !token) {
-      setCart(EMPTY_CART);
-      setError('');
-      return EMPTY_CART;
-    }
-
-    const requestEpoch = epochRef.current;
-    setLoading(true);
-    setError('');
-    try {
-      const data = await cartService.get({ token });
-      if (epochRef.current === requestEpoch) {
-        setCart(data || EMPTY_CART);
-      }
-      return data;
-    } catch (err) {
-      if (epochRef.current === requestEpoch) {
-        setError(err?.message || 'Unable to load shopping cart.');
-      }
-      throw err;
-    } finally {
-      if (epochRef.current === requestEpoch) {
-        setLoading(false);
-      }
-    }
-  }, [isAuthenticated, token]);
-
-  // Clear immediately on user switch or logout to prevent stale cross-user leakage
+  // Synchronously wipe state, locks, queued mutations & in-flight GET on switch/logout
   useEffect(() => {
-    epochRef.current += 1;
-    setBusyIds(new Set());
-    setClearing(false);
-    setError('');
+    const coordinator = coordinatorRef.current;
+    coordinator.resetSession(EMPTY_CART);
 
     if (!isAuthenticated || !token || !activeUserId) {
-      setCart(EMPTY_CART);
-      setLoading(false);
       return undefined;
     }
 
-    const controller = new AbortController();
-    const requestEpoch = epochRef.current;
-    setLoading(true);
+    coordinator
+      .load(({ signal }) => cartService.get({ token, signal }))
+      .catch(() => {});
 
-    cartService
-      .get({ token, signal: controller.signal })
-      .then((data) => {
-        if (epochRef.current === requestEpoch && !controller.signal.aborted) {
-          setCart(data || EMPTY_CART);
-        }
-      })
-      .catch((err) => {
-        if (err?.code === 'ABORTED') return;
-        if (epochRef.current === requestEpoch) {
-          setError(err?.message || 'Unable to load shopping cart.');
-        }
-      })
-      .finally(() => {
-        if (epochRef.current === requestEpoch && !controller.signal.aborted) {
-          setLoading(false);
-        }
-      });
-
-    return () => controller.abort();
+    return () => {
+      coordinator.resetSession(EMPTY_CART);
+    };
   }, [isAuthenticated, token, activeUserId]);
 
-  const addItem = useCallback(
-    async (productId, quantity = 1) => {
-      if (!token || busyIds.has(productId)) return null;
-      const requestEpoch = epochRef.current;
-      markBusy(productId, true);
-      try {
-        const data = await cartService.addItem({ productId, quantity }, { token });
-        if (epochRef.current === requestEpoch) setCart(data);
-        return data;
-      } finally {
-        markBusy(productId, false);
-      }
-    },
-    [token, busyIds, markBusy]
-  );
+  const refreshCart = useCallback(async () => {
+    if (!isAuthenticated || !tokenRef.current) {
+      coordinatorRef.current.resetSession(EMPTY_CART);
+      return EMPTY_CART;
+    }
+    const result = await coordinatorRef.current.load(({ signal }) =>
+      cartService.get({ token: tokenRef.current, signal })
+    );
+    return result.applied ? result.data : null;
+  }, [isAuthenticated]);
 
-  const updateQuantity = useCallback(
-    async (productId, quantity) => {
-      if (!token || busyIds.has(productId)) return null;
-      const requestEpoch = epochRef.current;
-      markBusy(productId, true);
-      try {
-        const data = await cartService.updateQuantity(productId, quantity, { token });
-        if (epochRef.current === requestEpoch) setCart(data);
-        return data;
-      } finally {
-        markBusy(productId, false);
-      }
-    },
-    [token, busyIds, markBusy]
-  );
+  const addItem = useCallback(async (productId, quantity = 1) => {
+    const activeToken = tokenRef.current;
+    if (!activeToken) return null;
+    const result = await coordinatorRef.current.runMutation(productId, () =>
+      cartService.addItem({ productId, quantity }, { token: activeToken })
+    );
+    return result.applied ? result.data : null;
+  }, []);
 
-  const removeItem = useCallback(
-    async (productId) => {
-      if (!token || busyIds.has(productId)) return null;
-      const requestEpoch = epochRef.current;
-      markBusy(productId, true);
-      try {
-        const data = await cartService.removeItem(productId, { token });
-        if (epochRef.current === requestEpoch) setCart(data);
-        return data;
-      } finally {
-        markBusy(productId, false);
-      }
-    },
-    [token, busyIds, markBusy]
-  );
+  const updateQuantity = useCallback(async (productId, quantity) => {
+    const activeToken = tokenRef.current;
+    if (!activeToken) return null;
+    const result = await coordinatorRef.current.runMutation(productId, () =>
+      cartService.updateQuantity(productId, quantity, { token: activeToken })
+    );
+    return result.applied ? result.data : null;
+  }, []);
+
+  const removeItem = useCallback(async (productId) => {
+    const activeToken = tokenRef.current;
+    if (!activeToken) return null;
+    const result = await coordinatorRef.current.runMutation(productId, () =>
+      cartService.removeItem(productId, { token: activeToken })
+    );
+    return result.applied ? result.data : null;
+  }, []);
 
   const clearCart = useCallback(async () => {
-    if (!token || clearing) return null;
-    const requestEpoch = epochRef.current;
-    setClearing(true);
-    try {
-      const data = await cartService.clear({ token });
-      if (epochRef.current === requestEpoch) setCart(data);
-      return data;
-    } finally {
-      setClearing(false);
-    }
-  }, [token, clearing]);
+    const activeToken = tokenRef.current;
+    if (!activeToken) return null;
+    const result = await coordinatorRef.current.runMutation(CLEAR_LOCK_KEY, () =>
+      cartService.clear({ token: activeToken })
+    );
+    return result.applied ? result.data : null;
+  }, []);
+
+  const clearing = busyIds.has(CLEAR_LOCK_KEY);
 
   const value = useMemo(
     () => ({
@@ -178,7 +122,7 @@ export function CartProvider({ children }) {
       loading,
       error,
       clearing,
-      isBusy: (id) => busyIds.has(id),
+      isBusy: (id) => busyIds.has(CLEAR_LOCK_KEY) || busyIds.has(id),
       addItem,
       updateQuantity,
       removeItem,

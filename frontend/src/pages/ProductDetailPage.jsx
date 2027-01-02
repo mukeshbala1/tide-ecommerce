@@ -147,7 +147,8 @@ export function ProductDetailPage() {
       return;
     }
     try {
-      await addToCart(product.id, quantity);
+      const updated = await addToCart(product.id, quantity);
+      if (!updated) return;
       toast.success(
         'Added to cart',
         `${quantity} × ${product.name}`
@@ -164,9 +165,10 @@ export function ProductDetailPage() {
       return;
     }
     try {
-      const added = await toggleWishlist(product.id);
+      const outcome = await toggleWishlist(product.id);
+      if (outcome?.status !== 'ok') return;
       toast.success(
-        added ? 'Saved to wishlist' : 'Removed from wishlist',
+        outcome.added ? 'Saved to wishlist' : 'Removed from wishlist',
         product.name
       );
     } catch (err) {
