@@ -2,7 +2,7 @@ import React, {
   createContext,
   useCallback,
   useContext,
-  useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -42,6 +42,7 @@ export function CartProvider({ children }) {
   if (!coordinatorRef.current) {
     coordinatorRef.current = createAsyncResourceCoordinator({
       emptyState: EMPTY_CART,
+      exclusiveKey: CLEAR_LOCK_KEY,
       onStateChange: setCart,
       onBusyChange: setBusyIds,
       onLoadingChange: setLoading,
@@ -50,7 +51,7 @@ export function CartProvider({ children }) {
   }
 
   // Synchronously wipe state, locks, queued mutations & in-flight GET on switch/logout
-  useEffect(() => {
+  useLayoutEffect(() => {
     const coordinator = coordinatorRef.current;
     coordinator.resetSession(EMPTY_CART);
 

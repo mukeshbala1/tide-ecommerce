@@ -2,7 +2,7 @@ import React, {
   createContext,
   useCallback,
   useContext,
-  useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -32,11 +32,15 @@ export function WishlistProvider({ children }) {
   const tokenRef = useRef(token);
   tokenRef.current = token;
 
+  const idSetRef = useRef(new Set());
   const coordinatorRef = useRef(null);
   if (!coordinatorRef.current) {
     coordinatorRef.current = createAsyncResourceCoordinator({
       emptyState: EMPTY_WISHLIST,
-      onStateChange: setWishlist,
+      onStateChange: (next) => {
+        idSetRef.current = new Set(next.productIds || []);
+        setWishlist(next);
+      },
       onBusyChange: setBusyIds,
       onLoadingChange: setLoading,
       onErrorChange: setError,
@@ -44,7 +48,7 @@ export function WishlistProvider({ children }) {
   }
 
   // Synchronously reset session state, locks, queued mutations & in-flight GET on switch/logout
-  useEffect(() => {
+  useLayoutEffect(() => {
     const coordinator = coordinatorRef.current;
     coordinator.resetSession(EMPTY_WISHLIST);
 
@@ -73,8 +77,6 @@ export function WishlistProvider({ children }) {
   }, [isAuthenticated]);
 
   const idSet = useMemo(() => new Set(wishlist.productIds || []), [wishlist.productIds]);
-  const idSetRef = useRef(idSet);
-  idSetRef.current = idSet;
 
   const isWishlisted = useCallback((productId) => idSet.has(productId), [idSet]);
 

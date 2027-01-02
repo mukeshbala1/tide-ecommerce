@@ -12,7 +12,7 @@ function deferred() {
   return { promise, resolve, reject };
 }
 
-function makeHarness(emptyState = { items: [], count: 0 }) {
+function makeHarness(emptyState = { items: [], count: 0 }, options = {}) {
   let state = emptyState;
   let busy = new Set();
   let loading = false;
@@ -20,6 +20,7 @@ function makeHarness(emptyState = { items: [], count: 0 }) {
 
   const coordinator = createAsyncResourceCoordinator({
     emptyState,
+    ...options,
     onStateChange: (next) => {
       state = next;
     },
@@ -216,5 +217,59 @@ describe('Async Resource Coordinator — Concurrency & Session Isolation', () =>
     const r1 = await p1;
     assert.equal(r1.stale, true);
     assert.equal(h.getState().count, 2);
+  });
+});
+
+describe('Additional checkout preflight regressions', () => {
+  it('discards a GET started during a mutation that resolves after the mutation commits', async () => {
+    const h = makeHarness();
+    const pendingMutation = deferred();
+    const pendingGet = deferred();
+    const mutation = h.coordinator.runMutation('prod-a', () => pendingMutation.promise);
+    await Promise.resolve();
+    const get = h.coordinator.load(() => pendingGet.promise);
+    pendingMutation.resolve({ items: ['prod-a'], count: 1 });
+    await mutation;
+    pendingGet.resolve({ items: [], count: 0 });
+    assert.equal((await get).stale, true);
+    assert.equal(h.getState().count, 1);
+    assert.equal(h.isLoading(), false);
+  });
+
+  it('blocks new item mutations while an exclusive clear is queued or active', async () => {
+    const h = makeHarness(undefined, { exclusiveKey: 'clear' });
+    const item = deferred();
+    const clearing = deferred();
+    const first = h.coordinator.runMutation('prod-a', () => item.promise);
+    const clear = h.coordinator.runMutation('clear', () => clearing.promise);
+    let called = false;
+    const blocked = await h.coordinator.runMutation('prod-b', async () => {
+      called = true;
+      return { items: ['prod-b'], count: 1 };
+    });
+    assert.equal(blocked.skipped, true);
+    assert.equal(called, false);
+    item.resolve({ items: ['prod-a'], count: 1 });
+    await first;
+    clearing.resolve({ items: [], count: 0 });
+    await clear;
+    assert.equal(h.getBusy().size, 0);
+    assert.equal(h.getState().count, 0);
+    assert.equal((await h.coordinator.runMutation('prod-b', async () =>
+      ({ items: ['prod-b'], count: 1 })
+    )).applied, true);
+  });
+
+  it('suppresses delayed errors from a previous session', async () => {
+    const h = makeHarness();
+    const old = deferred();
+    const mutation = h.coordinator.runMutation('prod-a', () => old.promise);
+    await Promise.resolve();
+    h.coordinator.resetSession();
+    old.reject(new Error('Old session failed'));
+    const result = await mutation;
+    assert.equal(result.stale, true);
+    assert.equal(h.getError(), '');
+    assert.equal(h.getState().count, 0);
   });
 });

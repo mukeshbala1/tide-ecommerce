@@ -20,6 +20,7 @@ export function createAsyncResourceCoordinator({
   onBusyChange,
   onLoadingChange,
   onErrorChange,
+  exclusiveKey = null,
 }) {
   let epoch = 0;
   let mutationVersion = 0;
@@ -112,7 +113,7 @@ export function createAsyncResourceCoordinator({
    * or `{ applied: true, data }` when committed.
    */
   const runMutation = (lockKey, mutator) => {
-    if (busyKeys.has(lockKey)) {
+    if (busyKeys.has(lockKey) || (exclusiveKey !== null && busyKeys.has(exclusiveKey))) {
       return Promise.resolve({ applied: false, skipped: true, stale: false, data: null });
     }
 
@@ -139,9 +140,22 @@ export function createAsyncResourceCoordinator({
         if (requestEpoch !== epoch) {
           return { applied: false, skipped: false, stale: true, data: null };
         }
+        // A GET can start while this mutation is running. Its snapshot may
+        // predate the mutation even if its response arrives after this commit.
+        mutationVersion += 1;
+        if (activeGetController) {
+          activeGetController.abort();
+          activeGetController = null;
+          onLoadingChange?.(false);
+        }
         onErrorChange?.('');
         onStateChange?.(data ?? emptyState);
         return { applied: true, skipped: false, stale: false, data: data ?? emptyState };
+      } catch (err) {
+        if (requestEpoch !== epoch) {
+          return { applied: false, skipped: false, stale: true, data: null };
+        }
+        throw err;
       } finally {
         // Strictly release lock ONLY inside the owning epoch so stale cleanups
         // from a previous user can never unlock the new user's in-flight action.
