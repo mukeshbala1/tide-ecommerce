@@ -159,6 +159,14 @@ tide-ecommerce/
 - `PATCH /api/products/:id` — Auth: `admin` (any) | `sales` (owned only); protects `featured` & `isActive` for admin
 - `DELETE /api/products/:id` — Auth: `admin` (any) | `sales` (owned only); soft-deletes (`isActive: false`) to preserve historical orders
 - `POST /api/uploads/cloudinary-signature` — Auth: `sales` | `admin`; returns short-lived signed parameters (`overwrite: false`, unique owner-scoped `publicId`, JPEG/PNG/WebP, max `5 MB`, max `8` images/product). Raw files upload directly from browser → Cloudinary; `CLOUDINARY_API_SECRET` never leaves the backend.
+- `GET /api/wishlist` — Auth required; returns authenticated user's persisted wishlist (flags inactive/removed items safely)
+- `POST /api/wishlist/items/:productId` — Auth required; atomically adds active product (`$addToSet`, prevents duplicates)
+- `DELETE /api/wishlist/items/:productId` — Auth required; removes item even if inactive/deleted
+- `GET /api/cart` — Auth required; returns cart with live DB prices in integer paise, stock/availability flags, `itemCount`, `totalQuantity`, `subtotalPaise`, and `canCheckout`
+- `POST /api/cart/items` — Auth required; atomically adds/increments quantity with stock checks (no stock reservation) and strict schema rejecting client prices/userId
+- `PATCH /api/cart/items/:productId` — Auth required; sets validated integer quantity (`1..min(stock, 99)`)
+- `DELETE /api/cart/items/:productId` — Auth required; removes single line item
+- `DELETE /api/cart` — Auth required; clears authenticated user's cart
 
 ### Cloudinary Upload Architecture
 1. Browser validates MIME (`image/jpeg`, `image/png`, `image/webp`) and file size (≤ 5 MB).
