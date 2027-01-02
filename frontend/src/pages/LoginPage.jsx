@@ -45,8 +45,10 @@ export function LoginPage() {
       const nextParam = searchParams.get('next');
       if (nextParam && nextParam.startsWith('/')) {
         navigate(nextParam, { replace: true });
-      } else if (user.role === 'admin' || user.role === 'sales') {
-        navigate('/manage/products', { replace: true });
+      } else if (user.role === 'admin') {
+        navigate('/admin', { replace: true });
+      } else if (user.role === 'sales') {
+        navigate('/sales', { replace: true });
       } else {
         navigate('/products', { replace: true });
       }

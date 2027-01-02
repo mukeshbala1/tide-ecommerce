@@ -17,6 +17,13 @@ import { LoginPage } from './pages/LoginPage';
 import { RegisterPage } from './pages/RegisterPage';
 import { ProfilePage } from './pages/ProfilePage';
 import { ManageProductsPage } from './pages/ManageProductsPage';
+import { AdminDashboardPage } from './pages/admin/AdminDashboardPage';
+import { AdminUsersPage } from './pages/admin/AdminUsersPage';
+import { AdminProductsPage } from './pages/admin/AdminProductsPage';
+import { AdminOrdersPage } from './pages/admin/AdminOrdersPage';
+import { SalesDashboardPage } from './pages/sales/SalesDashboardPage';
+import { SalesProductsPage } from './pages/sales/SalesProductsPage';
+import { SalesOrdersPage } from './pages/sales/SalesOrdersPage';
 import { NotFoundPage } from './pages/NotFoundPage';
 import { WishlistPage } from './pages/WishlistPage';
 
@@ -96,6 +103,62 @@ export default function App() {
                     element={
                       <ProtectedRoute allowedRoles={['admin', 'sales']}>
                         <ManageProductsPage />
+                      </ProtectedRoute>
+                    }
+                  />
+                  <Route
+                    path="/admin"
+                    element={
+                      <ProtectedRoute allowedRoles={['admin']}>
+                        <AdminDashboardPage />
+                      </ProtectedRoute>
+                    }
+                  />
+                  <Route
+                    path="/admin/users"
+                    element={
+                      <ProtectedRoute allowedRoles={['admin']}>
+                        <AdminUsersPage />
+                      </ProtectedRoute>
+                    }
+                  />
+                  <Route
+                    path="/admin/products"
+                    element={
+                      <ProtectedRoute allowedRoles={['admin']}>
+                        <AdminProductsPage />
+                      </ProtectedRoute>
+                    }
+                  />
+                  <Route
+                    path="/admin/orders"
+                    element={
+                      <ProtectedRoute allowedRoles={['admin']}>
+                        <AdminOrdersPage />
+                      </ProtectedRoute>
+                    }
+                  />
+                  <Route
+                    path="/sales"
+                    element={
+                      <ProtectedRoute allowedRoles={['sales', 'admin']}>
+                        <SalesDashboardPage />
+                      </ProtectedRoute>
+                    }
+                  />
+                  <Route
+                    path="/sales/products"
+                    element={
+                      <ProtectedRoute allowedRoles={['sales', 'admin']}>
+                        <SalesProductsPage />
+                      </ProtectedRoute>
+                    }
+                  />
+                  <Route
+                    path="/sales/orders"
+                    element={
+                      <ProtectedRoute allowedRoles={['sales', 'admin']}>
+                        <SalesOrdersPage />
                       </ProtectedRoute>
                     }
                   />
