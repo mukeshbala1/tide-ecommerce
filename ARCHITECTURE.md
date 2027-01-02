@@ -167,6 +167,12 @@ tide-ecommerce/
 - `PATCH /api/cart/items/:productId` — Auth required; sets validated integer quantity (`1..min(stock, 99)`)
 - `DELETE /api/cart/items/:productId` — Auth required; removes single line item
 - `DELETE /api/cart` — Auth required; clears authenticated user's cart
+- `POST /api/payments/razorpay/order` — Auth required; validates shipping address & cart stock, computes authoritative `totalAmountPaise` from DB, enforces `rzp_test_*` Test Mode, creates Razorpay order & pending `Order` snapshot (no stock deduction yet)
+- `POST /api/payments/razorpay/verify` — Auth required (owner only); constant-time HMAC SHA-256 verification + live Razorpay payment fetch (order association, amount, currency, `captured` status) + atomic conditional stock decrement with rollback compensation + exactly-once order finalization + targeted purchased-quantity cart cleanup
+- `POST /api/payments/razorpay/failed` — Auth required (owner only); records cancelled/failed attempts honestly without clearing cart or touching stock
+- `POST /api/payments/razorpay/reconcile/:orderId` — Auth required (owner or `admin`); recovers captured Razorpay payments whose client verification callback was interrupted
+- `GET /api/orders/mine` — Auth required; paginated order history scoped strictly to `req.user._id`
+- `GET /api/orders/:id` — Auth required; strict owner or `admin` access
 
 ### Cloudinary Upload Architecture
 1. Browser validates MIME (`image/jpeg`, `image/png`, `image/webp`) and file size (≤ 5 MB).
