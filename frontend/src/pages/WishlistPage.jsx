@@ -17,7 +17,8 @@ export function WishlistPage() {
 
   const handleRemove = async (productId, name) => {
     try {
-      await removeItem(productId);
+      const updated = await removeItem(productId);
+      if (!updated) return;
       toast.info('Removed from wishlist', name || 'Item removed');
     } catch (err) {
       toast.error('Could not remove item', err?.message || 'Please try again.');
@@ -26,7 +27,8 @@ export function WishlistPage() {
 
   const handleMoveToCart = async (item) => {
     try {
-      await addToCart(item.productId, 1);
+      const updated = await addToCart(item.productId, 1);
+      if (!updated) return;
       toast.success('Added to cart', item.product?.name);
     } catch (err) {
       toast.error('Could not add to cart', err?.message || 'Please try again.');

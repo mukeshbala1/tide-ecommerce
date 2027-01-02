@@ -47,7 +47,8 @@ export function CartPage() {
 
   const handleRemove = async (item) => {
     try {
-      await removeItem(item.productId);
+      const updated = await removeItem(item.productId);
+      if (!updated) return;
       toast.info('Removed from cart', item.product?.name || 'Item removed');
     } catch (err) {
       toast.error('Could not remove item', err?.message || 'Please try again.');
@@ -56,7 +57,8 @@ export function CartPage() {
 
   const handleClear = async () => {
     try {
-      await clearCart();
+      const updated = await clearCart();
+      if (!updated) return;
       toast.info('Cart cleared', 'All items have been removed from your cart.');
     } catch (err) {
       toast.error('Could not clear cart', err?.message || 'Please try again.');
