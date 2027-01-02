@@ -23,6 +23,10 @@ const baseEnvSchema = z.object({
     .trim()
     .min(1)
     .default('tide-ecommerce/products'),
+  // Razorpay Test Mode (optional at boot so non-payment tests run cleanly;
+  // required at runtime on /api/payments/razorpay/* endpoints)
+  RAZORPAY_KEY_ID: z.string().trim().optional().default(''),
+  RAZORPAY_KEY_SECRET: z.string().trim().optional().default(''),
 });
 
 /**
@@ -64,6 +68,10 @@ export function validateEnv(source = process.env) {
       apiKey: parsed.data.CLOUDINARY_API_KEY,
       apiSecret: parsed.data.CLOUDINARY_API_SECRET,
       uploadFolder: parsed.data.CLOUDINARY_UPLOAD_FOLDER.replace(/^\/+|\/+$/g, ''),
+    },
+    razorpay: {
+      keyId: parsed.data.RAZORPAY_KEY_ID,
+      keySecret: parsed.data.RAZORPAY_KEY_SECRET,
     },
   };
 }

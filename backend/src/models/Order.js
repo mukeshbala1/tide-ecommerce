@@ -101,6 +101,21 @@ const paymentDetailsSchema = new mongoose.Schema(
       type: Date,
       default: null,
     },
+    capturedAmountPaise: {
+      type: Number,
+      default: null,
+    },
+    method: {
+      type: String,
+      trim: true,
+      default: '',
+    },
+    failureReason: {
+      type: String,
+      trim: true,
+      maxlength: 300,
+      default: '',
+    },
   },
   { _id: false }
 );
@@ -166,6 +181,20 @@ const orderSchema = new mongoose.Schema(
       enum: ORDER_STATUSES,
       default: 'pending',
       index: true,
+    },
+    inventoryDeducted: {
+      type: Boolean,
+      default: false,
+    },
+    cartCleared: {
+      type: Boolean,
+      default: false,
+    },
+    fulfillmentIssue: {
+      type: String,
+      trim: true,
+      maxlength: 200,
+      default: '',
     },
   },
   {
