@@ -70,9 +70,9 @@ export function ProfilePage() {
           <div className="flex flex-wrap items-center justify-between gap-3 pt-6 border-t border-tide-border">
             <div className="flex flex-wrap gap-2">
               {canManageProducts && (
-                <Link to="/manage/products">
+                <Link to={user?.role === 'admin' ? '/admin' : '/sales'}>
                   <Button variant="primary" leftIcon={<Package className="h-4 w-4" />}>
-                    Manage Products
+                    {user?.role === 'admin' ? 'Admin Dashboard' : 'Sales Dashboard'}
                   </Button>
                 </Link>
               )}

@@ -3,6 +3,7 @@ import { Link, NavLink, useNavigate } from 'react-router-dom';
 import {
   ChevronDown,
   Heart,
+  LayoutDashboard,
   LayoutGrid,
   LogOut,
   Menu,
@@ -140,7 +141,7 @@ export function Navbar() {
 
           {canManageProducts && (
             <NavLink
-              to="/manage/products"
+              to={user?.role === 'admin' ? '/admin' : '/sales'}
               className={({ isActive }) =>
                 cn(
                   'inline-flex items-center gap-1.5 text-supporting font-medium px-3 py-1.5 rounded-full border transition-colors whitespace-nowrap',
@@ -150,8 +151,8 @@ export function Navbar() {
                 )
               }
             >
-              <Package className="h-4 w-4" aria-hidden="true" />
-              Manage Products
+              <LayoutDashboard className="h-4 w-4" aria-hidden="true" />
+              {user?.role === 'admin' ? 'Admin Panel' : 'Sales Dashboard'}
             </NavLink>
           )}
         </nav>
@@ -265,7 +266,17 @@ export function Navbar() {
                   </Link>
                   {canManageProducts && (
                     <Link
-                      to="/manage/products"
+                      to={user?.role === 'admin' ? '/admin' : '/sales'}
+                      onClick={() => setProfileOpen(false)}
+                      className="flex items-center gap-2 px-3 py-2 rounded-md text-supporting text-tide-text hover:bg-tide-bg transition-colors"
+                    >
+                      <LayoutDashboard className="h-4 w-4 text-tide-secondary" />
+                      {user?.role === 'admin' ? 'Admin Dashboard' : 'Sales Dashboard'}
+                    </Link>
+                  )}
+                  {canManageProducts && (
+                    <Link
+                      to={user?.role === 'admin' ? '/admin/products' : '/sales/products'}
                       onClick={() => setProfileOpen(false)}
                       className="flex items-center gap-2 px-3 py-2 rounded-md text-supporting text-tide-text hover:bg-tide-bg transition-colors"
                     >
@@ -366,11 +377,11 @@ export function Navbar() {
               </Link>
               {canManageProducts && (
                 <Link
-                  to="/manage/products"
+                  to={user?.role === 'admin' ? '/admin' : '/sales'}
                   onClick={() => setMobileOpen(false)}
                   className="px-3 py-2.5 rounded-md text-body font-medium text-tide-secondary bg-tide-accent-soft/70"
                 >
-                  Manage Products
+                  {user?.role === 'admin' ? 'Admin Dashboard' : 'Sales Dashboard'}
                 </Link>
               )}
             </div>

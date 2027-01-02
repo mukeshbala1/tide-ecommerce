@@ -1,16 +1,42 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { Plus } from 'lucide-react';
-import { Button, ErrorState, Modal, ToastViewport } from '../ui';
-import { productService } from '../../services/productService';
+import { Plus, Search } from 'lucide-react';
+import {
+  Button,
+  Card,
+  ErrorState,
+  Input,
+  Modal,
+  Select,
+  ToastViewport,
+} from '../ui';
+import { PRODUCT_CATEGORIES, productService } from '../../services/productService';
+import { useDebounce } from '../../hooks/useDebounce';
 import { DeleteProductModal } from './DeleteProductModal';
 import { ProductForm } from './ProductForm';
 import { ProductTable } from './ProductTable';
 
+const CATEGORY_FILTER_OPTIONS = [
+  { value: '', label: 'All Categories' },
+  ...PRODUCT_CATEGORIES.map((c) => ({ value: c, label: c })),
+];
+
+const STATUS_FILTER_OPTIONS = [
+  { value: 'true', label: 'All (Active & Inactive)' },
+  { value: 'false', label: 'Active Only' },
+];
+
 /**
  * Reusable live-API product management workspace for Admin and Sales Person dashboards.
  */
-export function ProductManager({ userRole = 'sales', token }) {
+export function ProductManager({ userRole = 'sales', token, hideHeader = false }) {
   const [products, setProducts] = useState([]);
+  const [pagination, setPagination] = useState({ page: 1, limit: 10, total: 0, totalPages: 1 });
+  const [searchInput, setSearchInput] = useState('');
+  const debouncedQuery = useDebounce(searchInput, 300);
+  const [categoryFilter, setCategoryFilter] = useState('');
+  const [includeInactive, setIncludeInactive] = useState('true');
+  const [page, setPage] = useState(1);
+
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [formOpen, setFormOpen] = useState(false);
@@ -32,21 +58,38 @@ export function ProductManager({ userRole = 'sales', token }) {
     setLoading(true);
     setError('');
     try {
-      const data = await productService.listMine(
-        { limit: 50, includeInactive: 'true' },
-        { token }
-      );
+      const params = {
+        page,
+        limit: 10,
+        includeInactive,
+      };
+      if (debouncedQuery) params.q = debouncedQuery;
+      if (categoryFilter) params.category = categoryFilter;
+
+      const data = await productService.listMine(params, { token });
       setProducts(data.products || []);
+      setPagination(
+        data.pagination || {
+          page: 1,
+          limit: 10,
+          total: (data.products || []).length,
+          totalPages: 1,
+        }
+      );
     } catch (err) {
       setError(err?.message || 'Failed to load products.');
     } finally {
       setLoading(false);
     }
-  }, [token]);
+  }, [token, page, debouncedQuery, categoryFilter, includeInactive]);
 
   useEffect(() => {
     loadProducts();
   }, [loadProducts]);
+
+  useEffect(() => {
+    setPage(1);
+  }, [debouncedQuery, categoryFilter, includeInactive]);
 
   const openCreate = () => {
     setEditingProduct(null);
@@ -82,7 +125,7 @@ export function ProductManager({ userRole = 'sales', token }) {
     setRemoving(true);
     try {
       await productService.remove(product.id, { token });
-      pushToast('success', 'Product removed', `${product.name} was hidden from the catalog.`);
+      pushToast('success', 'Product deactivated', `${product.name} was hidden from the catalog.`);
       setDeletingProduct(null);
       await loadProducts();
     } catch (err) {
@@ -94,23 +137,58 @@ export function ProductManager({ userRole = 'sales', token }) {
 
   return (
     <div className="flex flex-col gap-6">
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-        <div>
-          <h2 className="font-display text-section text-tide-text">Product Management</h2>
-          <p className="text-supporting text-tide-muted mt-1">
-            {userRole === 'admin'
-              ? 'Manage all catalog products, stock, featured status, and Cloudinary images.'
-              : 'Create, update, and remove your own products.'}
-          </p>
+      {!hideHeader ? (
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+          <div>
+            <h2 className="font-display text-section text-tide-text">Product Management</h2>
+            <p className="text-supporting text-tide-muted mt-1">
+              {userRole === 'admin'
+                ? 'Manage all catalog products, stock, featured status, and Cloudinary images.'
+                : 'Create, update, and remove your own products.'}
+            </p>
+          </div>
+          <Button
+            variant="primary"
+            leftIcon={<Plus className="h-4 w-4" />}
+            onClick={openCreate}
+          >
+            Add Product
+          </Button>
         </div>
-        <Button
-          variant="primary"
-          leftIcon={<Plus className="h-4 w-4" />}
-          onClick={openCreate}
-        >
-          Add Product
-        </Button>
-      </div>
+      ) : (
+        <div className="flex justify-end">
+          <Button
+            variant="primary"
+            leftIcon={<Plus className="h-4 w-4" />}
+            onClick={openCreate}
+          >
+            Add Product
+          </Button>
+        </div>
+      )}
+
+      {/* Search & Filters */}
+      <Card className="p-4 grid grid-cols-1 sm:grid-cols-3 gap-3 items-end">
+        <Input
+          label="Search products"
+          placeholder="Search by name or category..."
+          value={searchInput}
+          onChange={(e) => setSearchInput(e.target.value)}
+          leftIcon={<Search className="h-4 w-4" />}
+        />
+        <Select
+          label="Category"
+          value={categoryFilter}
+          onChange={(e) => setCategoryFilter(e.target.value)}
+          options={CATEGORY_FILTER_OPTIONS}
+        />
+        <Select
+          label="Visibility"
+          value={includeInactive}
+          onChange={(e) => setIncludeInactive(e.target.value)}
+          options={STATUS_FILTER_OPTIONS}
+        />
+      </Card>
 
       {error && (
         <ErrorState
@@ -128,6 +206,32 @@ export function ProductManager({ userRole = 'sales', token }) {
         onDelete={setDeletingProduct}
         onCreateFirst={openCreate}
       />
+
+      {pagination.totalPages > 1 && (
+        <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+          <p className="text-caption text-tide-muted">
+            Page {pagination.page} of {pagination.totalPages} ({pagination.total} products)
+          </p>
+          <div className="flex items-center gap-2">
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={pagination.page <= 1 || loading}
+              onClick={() => setPage((p) => Math.max(1, p - 1))}
+            >
+              Previous
+            </Button>
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={pagination.page >= pagination.totalPages || loading}
+              onClick={() => setPage((p) => p + 1)}
+            >
+              Next
+            </Button>
+          </div>
+        </div>
+      )}
 
       <Modal
         open={formOpen}

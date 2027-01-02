@@ -265,6 +265,7 @@ orderSchema.virtual('totalAmountRupees').get(function getTotalRupees() {
 
 orderSchema.index({ user: 1, createdAt: -1 });
 orderSchema.index({ 'items.owner': 1, createdAt: -1 });
+orderSchema.index({ paymentStatus: 1, orderStatus: 1, createdAt: -1 });
 orderSchema.index({ 'payment.razorpayOrderId': 1 }, { unique: true, sparse: true });
 orderSchema.index({ 'payment.razorpayPaymentId': 1 }, { unique: true, sparse: true });
 orderSchema.index({ user: 1, checkoutAttemptId: 1 }, { unique: true, sparse: true });
