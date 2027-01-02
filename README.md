@@ -1,6 +1,6 @@
 # TIDE — Role-Based E-Commerce Platform
 
-> Built for the Full Stack Developer Internship Technical Assessment. Currently at **Phase 5 (Persistent Wishlist & Shopping Cart)**.
+> Built for the Full Stack Developer Internship Technical Assessment. Currently at **Phase 6 (Razorpay Test Mode Checkout, Payment Verification & Customer Order History)**.
 
 ## Tech Stack
 
@@ -70,8 +70,8 @@ npm run seed:demo
 - [x] **Phase 2:** MongoDB schemas (integer paise), Express security, JWT/bcrypt authentication, live-DB RBAC & automated tests *(PR #1 merged: `f8bbe51`)*
 - [x] **Phase 3:** Product CRUD, soft deletion, ownership & image-asset enforcement, search/filter/sort/pagination, signed Cloudinary uploads, reusable Product Management UI & 0-vuln audit *(PR #2 merged: `9a322be`)*
 - [x] **Phase 4:** Premium Ocean Teal storefront (`Home`, `Products`, `Product Details`, `Login`, `Register`, `Profile`, role-protected `Manage Products`), URL-synced search/filters, 12 original Cloudinary-backed demo products across 6 categories, responsive verification & screenshots *(PR #3 merged: `758e908`)*
-- [x] **Phase 5:** Persistent Wishlist & Shopping Cart APIs (atomic concurrency-safe updates, live integer-paise totals, no stock reservation), `CartContext` & `WishlistContext`, live navbar counts, `/wishlist` & `/cart` pages, `29/29` backend tests, `0` audit vulnerabilities, and `36/36` true CDP viewport checks (`320px–2560px`)
-- [ ] **Phase 6:** Razorpay checkout, payment verification & order management
+- [x] **Phase 5:** Persistent Wishlist & Shopping Cart APIs (atomic concurrency-safe updates, live integer-paise totals, no stock reservation), `CartContext` & `WishlistContext`, live navbar counts, `/wishlist` & `/cart` pages, `29/29` backend tests, `0` audit vulnerabilities, and `36/36` true CDP viewport checks (`320px–2560px`) *(PR #4 & PR #5 merged: `ebdf530`)*
+- [x] **Phase 6:** Official Razorpay Test Mode SDK checkout (`rzp_test_*`), durable `checkoutAttemptId` idempotency, constant-time HMAC SHA-256 verification, replica-set MongoDB transaction finalization (`session.withTransaction`), explicit payment/order state transitions, atomic purchased-only cart cleanup, reconciliation, `/checkout`, `/orders`, `/orders/:id`, `39/39` backend tests (`MongoMemoryReplSet`), `10/10` frontend tests, and `54/54` CDP viewport checks (`320px–2560px`) *(PR #6 open)*
 - [ ] **Phase 7:** Admin & Sales Person dashboards
 - [ ] **Phase 8:** Cinematic Three.js hero, 6 cinematic techniques, ScrollTrigger & micro interactions
 - [ ] **Phase 9:** Responsive testing, performance, accessibility & security verification

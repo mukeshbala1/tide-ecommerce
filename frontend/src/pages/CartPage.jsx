@@ -312,21 +312,17 @@ export function CartPage() {
               </span>
             </div>
 
-            <Button
-              variant="primary"
-              size="lg"
-              className="w-full"
-              disabled={!canCheckout}
-              leftIcon={<Lock className="h-4 w-4" />}
-              onClick={() =>
-                toast.info(
-                  'Checkout — Coming in Phase 6',
-                  'Razorpay Test Mode order creation and HMAC signature verification arrive in Phase 6.'
-                )
-              }
-            >
-              Proceed to Checkout (Phase 6)
-            </Button>
+            <Link to={canCheckout ? '/checkout' : '#'} className={!canCheckout ? 'pointer-events-none' : ''}>
+              <Button
+                variant="primary"
+                size="lg"
+                className="w-full"
+                disabled={!canCheckout}
+                leftIcon={<Lock className="h-4 w-4" />}
+              >
+                Proceed to Checkout
+              </Button>
+            </Link>
 
             <p className="text-caption text-tide-muted text-center">
               Prices and stock are always re-verified on the backend before payment.

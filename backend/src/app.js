@@ -6,6 +6,8 @@ import { createErrorHandler, notFoundHandler } from './middleware/errorHandler.j
 import { createAuthRouter } from './routes/authRoutes.js';
 import { createCartRouter } from './routes/cartRoutes.js';
 import { createHealthRouter } from './routes/healthRoutes.js';
+import { createOrderRouter } from './routes/orderRoutes.js';
+import { createPaymentRouter } from './routes/paymentRoutes.js';
 import { createProductRouter } from './routes/productRoutes.js';
 import { createUploadRouter } from './routes/uploadRoutes.js';
 import { createUserRouter } from './routes/userRoutes.js';
@@ -15,7 +17,7 @@ import { createWishlistRouter } from './routes/wishlistRoutes.js';
  * Creates a configured Express application without starting the HTTP listener.
  * This keeps unit/integration tests isolated and fast.
  */
-export function createApp(config) {
+export function createApp(config, options = {}) {
   const app = express();
 
   app.disable('x-powered-by');
@@ -59,6 +61,8 @@ export function createApp(config) {
   app.use('/api/products', createProductRouter(config));
   app.use('/api/wishlist', createWishlistRouter(config));
   app.use('/api/cart', createCartRouter(config));
+  app.use('/api/payments', createPaymentRouter(config, options));
+  app.use('/api/orders', createOrderRouter(config));
   app.use('/api/uploads', createUploadRouter(config));
 
   // 404 and centralized error handling

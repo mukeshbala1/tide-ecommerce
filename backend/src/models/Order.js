@@ -1,6 +1,12 @@
 import mongoose from 'mongoose';
 
 export const PAYMENT_STATUSES = Object.freeze(['pending', 'paid', 'failed', 'refunded']);
+export const CHECKOUT_CREATION_STATES = Object.freeze([
+  'initializing',
+  'ready',
+  'ambiguous',
+  'failed',
+]);
 export const ORDER_STATUSES = Object.freeze([
   'pending',
   'confirmed',
@@ -101,6 +107,25 @@ const paymentDetailsSchema = new mongoose.Schema(
       type: Date,
       default: null,
     },
+    capturedAmountPaise: {
+      type: Number,
+      default: null,
+    },
+    method: {
+      type: String,
+      trim: true,
+      default: '',
+    },
+    failureReason: {
+      type: String,
+      trim: true,
+      maxlength: 300,
+      default: '',
+    },
+    refundVerifiedAt: {
+      type: Date,
+      default: null,
+    },
   },
   { _id: false }
 );
@@ -114,6 +139,18 @@ const orderSchema = new mongoose.Schema(
       trim: true,
       uppercase: true,
       match: [/^TIDE-[A-Z0-9-]+$/, 'Order number must follow the TIDE-* format'],
+    },
+    checkoutAttemptId: {
+      type: String,
+      trim: true,
+      maxlength: 80,
+      default: undefined,
+    },
+    checkoutCreationState: {
+      type: String,
+      enum: CHECKOUT_CREATION_STATES,
+      default: 'ready',
+      index: true,
     },
     user: {
       type: mongoose.Schema.Types.ObjectId,
@@ -167,6 +204,20 @@ const orderSchema = new mongoose.Schema(
       default: 'pending',
       index: true,
     },
+    inventoryDeducted: {
+      type: Boolean,
+      default: false,
+    },
+    cartCleared: {
+      type: Boolean,
+      default: false,
+    },
+    fulfillmentIssue: {
+      type: String,
+      trim: true,
+      maxlength: 200,
+      default: '',
+    },
   },
   {
     timestamps: true,
@@ -216,5 +267,6 @@ orderSchema.index({ user: 1, createdAt: -1 });
 orderSchema.index({ 'items.owner': 1, createdAt: -1 });
 orderSchema.index({ 'payment.razorpayOrderId': 1 }, { unique: true, sparse: true });
 orderSchema.index({ 'payment.razorpayPaymentId': 1 }, { unique: true, sparse: true });
+orderSchema.index({ user: 1, checkoutAttemptId: 1 }, { unique: true, sparse: true });
 
 export const Order = mongoose.model('Order', orderSchema);

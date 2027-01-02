@@ -167,6 +167,12 @@ tide-ecommerce/
 - `PATCH /api/cart/items/:productId` — Auth required; sets validated integer quantity (`1..min(stock, 99)`)
 - `DELETE /api/cart/items/:productId` — Auth required; removes single line item
 - `DELETE /api/cart` — Auth required; clears authenticated user's cart
+- `POST /api/payments/razorpay/order` — Auth required; durable customer-scoped `checkoutAttemptId` idempotency (persists `checkoutCreationState: 'initializing'` before calling Razorpay, reuses existing `'ready'` order, marks timeouts `'ambiguous'`), validates shipping address & cart stock, computes authoritative `totalAmountPaise` from DB, enforces `rzp_test_*` Test Mode
+- `POST /api/payments/razorpay/verify` — Auth required (owner only); constant-time HMAC SHA-256 verification + external Razorpay payment fetch (strictly outside DB transaction) + MongoDB replica-set transaction (`session.withTransaction`) atomically coordinating conditional stock decrement (zero partial deductions), purchased-only cart cleanup, `cartCleared`, `inventoryDeducted`, explicit payment/order state transitions, and preserved `fulfillmentIssue` reporting on repeated calls
+- `POST /api/payments/razorpay/failed` — Auth required (owner only); atomic conditional update (`pending|failed` only) so delayed failure/cancel callbacks never overwrite `paid` orders; preserves cart & stock
+- `POST /api/payments/razorpay/reconcile/:orderId` — Auth required (owner or `admin`); recovers captured Razorpay payments outside the DB transaction and finalizes inside `session.withTransaction`, keeping `needsReconciliation` accurate on repeated calls
+- `GET /api/orders/mine` — Auth required; paginated order history scoped strictly to `req.user._id`
+- `GET /api/orders/:id` — Auth required; strict owner or `admin` access
 
 ### Cloudinary Upload Architecture
 1. Browser validates MIME (`image/jpeg`, `image/png`, `image/webp`) and file size (≤ 5 MB).

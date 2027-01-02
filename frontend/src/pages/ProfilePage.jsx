@@ -76,8 +76,13 @@ export function ProfilePage() {
                   </Button>
                 </Link>
               )}
-              <Link to="/products">
+              <Link to="/orders">
                 <Button variant="outline" leftIcon={<ShoppingBag className="h-4 w-4" />}>
+                  My Orders
+                </Button>
+              </Link>
+              <Link to="/products">
+                <Button variant="outline">
                   Browse Catalogue
                 </Button>
               </Link>
