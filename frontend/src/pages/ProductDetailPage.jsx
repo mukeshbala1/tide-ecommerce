@@ -1,26 +1,38 @@
 import React, { useEffect, useState } from 'react';
-import { Link, useParams } from 'react-router-dom';
+import { Link, useLocation, useNavigate, useParams } from 'react-router-dom';
 import {
   ArrowLeft,
   CheckCircle2,
   Heart,
+  Minus,
   Package,
+  Plus,
   ShoppingBag,
   XCircle,
 } from 'lucide-react';
-import { Badge, Button, Card, EmptyState, ErrorState, ProductCardSkeleton, Skeleton } from '../components/ui';
+import { Badge, Button, EmptyState, ErrorState, Skeleton } from '../components/ui';
 import { ProductCard } from '../components/products/ProductCard';
-import { formatPaiseToINR, productService } from '../services/productService';
+import { useAuth } from '../context/AuthContext';
+import { useCart } from '../context/CartContext';
 import { useToast } from '../context/ToastContext';
+import { useWishlist } from '../context/WishlistContext';
+import { formatPaiseToINR, productService } from '../services/productService';
 import { useDocumentTitle } from '../hooks/useDocumentTitle';
+import { cn } from '../lib/cn';
 
 export function ProductDetailPage() {
   const { id } = useParams();
+  const navigate = useNavigate();
+  const location = useLocation();
   const toast = useToast();
+  const { isAuthenticated } = useAuth();
+  const { addItem: addToCart, isBusy: isCartBusy } = useCart();
+  const { isWishlisted, toggleItem: toggleWishlist, isBusy: isWishBusy } = useWishlist();
 
   const [product, setProduct] = useState(null);
   const [related, setRelated] = useState([]);
   const [activeImageIdx, setActiveImageIdx] = useState(0);
+  const [quantity, setQuantity] = useState(1);
   const [loading, setLoading] = useState(true);
   const [notFound, setNotFound] = useState(false);
   const [error, setError] = useState('');
@@ -33,6 +45,7 @@ export function ProductDetailPage() {
     setNotFound(false);
     setError('');
     setActiveImageIdx(0);
+    setQuantity(1);
 
     productService
       .getById(id, { signal: controller.signal })
@@ -65,6 +78,11 @@ export function ProductDetailPage() {
 
     return () => controller.abort();
   }, [id]);
+
+  const redirectToLogin = () => {
+    const next = encodeURIComponent(`${location.pathname}${location.search}`);
+    navigate(`/login?next=${next}`);
+  };
 
   if (loading) {
     return (
@@ -116,6 +134,45 @@ export function ProductDetailPage() {
   const images = product.images || [];
   const activeImage = images[activeImageIdx] || images[0];
   const inStock = product.stock > 0;
+  const maxQty = Math.min(product.stock, 99);
+  const wishlisted = isAuthenticated && isWishlisted(product.id);
+  const cartBusy = isCartBusy(product.id);
+  const wishBusy = isWishBusy(product.id);
+
+  const handleAddToCart = async () => {
+    if (!inStock) return;
+    if (!isAuthenticated) {
+      toast.info('Sign in required', 'Sign in to add products to your cart.');
+      redirectToLogin();
+      return;
+    }
+    try {
+      await addToCart(product.id, quantity);
+      toast.success(
+        'Added to cart',
+        `${quantity} × ${product.name}`
+      );
+    } catch (err) {
+      toast.error('Could not add to cart', err?.message || 'Please try again.');
+    }
+  };
+
+  const handleToggleWishlist = async () => {
+    if (!isAuthenticated) {
+      toast.info('Sign in required', 'Sign in to save items to your wishlist.');
+      redirectToLogin();
+      return;
+    }
+    try {
+      const added = await toggleWishlist(product.id);
+      toast.success(
+        added ? 'Saved to wishlist' : 'Removed from wishlist',
+        product.name
+      );
+    } catch (err) {
+      toast.error('Wishlist update failed', err?.message || 'Please try again.');
+    }
+  };
 
   return (
     <div className="tide-container py-8 lg:py-12">
@@ -187,7 +244,7 @@ export function ProductDetailPage() {
               {formatPaiseToINR(product.pricePaise)}
             </p>
             <p className="text-caption text-tide-muted mt-1">
-              Inclusive of taxes · Stored in verified integer paise
+              Inclusive of taxes · Authoritative server-verified price
             </p>
           </div>
 
@@ -212,44 +269,73 @@ export function ProductDetailPage() {
             </p>
           </div>
 
-          {/* Phase 5-ready commerce actions — clearly honest preview */}
-          <Card className="bg-tide-bg/60 border-dashed border-tide-border-strong p-5 flex flex-col gap-3">
-            <p className="text-caption font-semibold uppercase tracking-wider text-tide-secondary">
-              Coming in Phase 5 — Cart &amp; Wishlist
-            </p>
+          {/* Quantity & Live Cart / Wishlist Controls */}
+          <div className="flex flex-col gap-4 pt-2">
+            {inStock && (
+              <div className="flex items-center gap-4">
+                <span className="text-supporting font-medium text-tide-text">Quantity</span>
+                <div className="inline-flex items-center rounded-md border border-tide-border bg-tide-surface">
+                  <button
+                    type="button"
+                    aria-label="Decrease quantity"
+                    disabled={quantity <= 1 || cartBusy}
+                    onClick={() => setQuantity((q) => Math.max(1, q - 1))}
+                    className="h-10 w-10 inline-flex items-center justify-center text-tide-secondary hover:bg-tide-bg disabled:opacity-40 transition-colors"
+                  >
+                    <Minus className="h-4 w-4" />
+                  </button>
+                  <span className="w-12 text-center text-supporting font-semibold text-tide-text select-none">
+                    {quantity}
+                  </span>
+                  <button
+                    type="button"
+                    aria-label="Increase quantity"
+                    disabled={quantity >= maxQty || cartBusy}
+                    onClick={() => setQuantity((q) => Math.min(maxQty, q + 1))}
+                    className="h-10 w-10 inline-flex items-center justify-center text-tide-secondary hover:bg-tide-bg disabled:opacity-40 transition-colors"
+                  >
+                    <Plus className="h-4 w-4" />
+                  </button>
+                </div>
+              </div>
+            )}
+
             <div className="flex flex-col sm:flex-row gap-3">
               <Button
                 variant="primary"
                 size="lg"
                 className="flex-1"
-                leftIcon={<ShoppingBag className="h-4 w-4" />}
-                onClick={() =>
-                  toast.info(
-                    'Cart — Coming in Phase 5',
-                    'Persistent shopping cart and quantity controls are wired in the next phase.'
-                  )
-                }
+                disabled={!inStock}
+                loading={cartBusy}
+                leftIcon={!cartBusy ? <ShoppingBag className="h-4 w-4" /> : undefined}
+                onClick={handleAddToCart}
               >
-                Add to Cart (Phase 5)
+                {inStock ? 'Add to Cart' : 'Out of Stock'}
               </Button>
               <Button
                 variant="outline"
                 size="lg"
-                leftIcon={<Heart className="h-4 w-4" />}
-                onClick={() =>
-                  toast.info(
-                    'Wishlist — Coming in Phase 5',
-                    'Save-to-wishlist persistence arrives in Phase 5.'
-                  )
+                loading={wishBusy}
+                aria-pressed={wishlisted}
+                leftIcon={
+                  !wishBusy ? (
+                    <Heart
+                      className={cn(
+                        'h-4 w-4 transition-transform duration-200',
+                        wishlisted && 'fill-tide-accent text-tide-accent scale-110'
+                      )}
+                    />
+                  ) : undefined
                 }
+                onClick={handleToggleWishlist}
               >
-                Save
+                {wishlisted ? 'Saved' : 'Save'}
               </Button>
             </div>
-          </Card>
+          </div>
 
           {product.owner?.name && (
-            <p className="text-caption text-tide-muted">
+            <p className="text-caption text-tide-muted pt-2">
               Listed by <span className="font-medium text-tide-text">{product.owner.name}</span>
             </p>
           )}
