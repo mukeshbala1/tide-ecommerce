@@ -255,6 +255,14 @@ export function Navbar() {
                     <User className="h-4 w-4 text-tide-secondary" />
                     Profile
                   </Link>
+                  <Link
+                    to="/orders"
+                    onClick={() => setProfileOpen(false)}
+                    className="flex items-center gap-2 px-3 py-2 rounded-md text-supporting text-tide-text hover:bg-tide-bg transition-colors"
+                  >
+                    <ShoppingBag className="h-4 w-4 text-tide-secondary" />
+                    My Orders
+                  </Link>
                   {canManageProducts && (
                     <Link
                       to="/manage/products"
@@ -428,13 +436,18 @@ export function Navbar() {
                       {user?.role}
                     </Badge>
                   </div>
-                  <div className="flex gap-2 mt-1">
+                  <div className="flex flex-wrap gap-2 mt-1">
+                    <Link to="/orders" onClick={() => setMobileOpen(false)} className="flex-1">
+                      <Button variant="outline" size="sm" className="w-full">
+                        My Orders
+                      </Button>
+                    </Link>
                     <Link to="/profile" onClick={() => setMobileOpen(false)} className="flex-1">
                       <Button variant="outline" size="sm" className="w-full">
                         Profile
                       </Button>
                     </Link>
-                    <Button variant="danger" size="sm" className="flex-1" onClick={handleLogout}>
+                    <Button variant="danger" size="sm" className="w-full" onClick={handleLogout}>
                       Sign out
                     </Button>
                   </div>
