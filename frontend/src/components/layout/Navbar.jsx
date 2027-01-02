@@ -14,7 +14,9 @@ import {
   X,
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
+import { useCart } from '../../context/CartContext';
 import { useToast } from '../../context/ToastContext';
+import { useWishlist } from '../../context/WishlistContext';
 import { PRODUCT_CATEGORIES } from '../../services/productService';
 import { Badge, Button } from '../ui';
 import { cn } from '../../lib/cn';
@@ -22,6 +24,8 @@ import { cn } from '../../lib/cn';
 export function Navbar() {
   const navigate = useNavigate();
   const { user, isAuthenticated, canManageProducts, logout } = useAuth();
+  const { totalQuantity } = useCart();
+  const { itemCount: wishlistCount } = useWishlist();
   const toast = useToast();
 
   const [mobileOpen, setMobileOpen] = useState(false);
@@ -58,14 +62,6 @@ export function Navbar() {
     logout();
     toast.info('Signed out', 'You have been signed out safely.');
     navigate('/');
-  };
-
-  const notifyPhase5Feature = (feature) => {
-    setMobileOpen(false);
-    toast.info(
-      `${feature} — Coming in Phase 5`,
-      `Full ${feature.toLowerCase()} persistence is scheduled for the next milestone.`
-    );
   };
 
   const navLinkClass = ({ isActive }) =>
@@ -184,25 +180,44 @@ export function Navbar() {
 
         {/* Right Controls */}
         <div className="hidden md:flex items-center gap-2 shrink-0">
-          {/* Phase 5 placeholder triggers — zero fake counts or data */}
-          <button
-            type="button"
-            onClick={() => notifyPhase5Feature('Wishlist')}
-            aria-label="Wishlist (coming in Phase 5)"
-            title="Wishlist (Phase 5)"
-            className="h-10 w-10 rounded-md inline-flex items-center justify-center text-tide-secondary hover:bg-tide-bg transition-colors"
+          <Link
+            to="/wishlist"
+            aria-label={
+              isAuthenticated && wishlistCount > 0
+                ? `Wishlist, ${wishlistCount} saved item${wishlistCount === 1 ? '' : 's'}`
+                : 'Wishlist'
+            }
+            className="relative h-10 w-10 rounded-md inline-flex items-center justify-center text-tide-secondary hover:bg-tide-bg transition-colors"
           >
             <Heart className="h-5 w-5" />
-          </button>
-          <button
-            type="button"
-            onClick={() => notifyPhase5Feature('Cart')}
-            aria-label="Cart (coming in Phase 5)"
-            title="Cart (Phase 5)"
-            className="h-10 w-10 rounded-md inline-flex items-center justify-center text-tide-secondary hover:bg-tide-bg transition-colors"
+            {isAuthenticated && wishlistCount > 0 && (
+              <span
+                data-testid="navbar-wishlist-count"
+                className="absolute -top-0.5 -right-0.5 min-w-[18px] h-[18px] px-1 rounded-full bg-tide-accent text-tide-text text-[11px] font-bold inline-flex items-center justify-center leading-none transition-transform duration-200"
+              >
+                {wishlistCount > 99 ? '99+' : wishlistCount}
+              </span>
+            )}
+          </Link>
+          <Link
+            to="/cart"
+            aria-label={
+              isAuthenticated && totalQuantity > 0
+                ? `Shopping cart, ${totalQuantity} item${totalQuantity === 1 ? '' : 's'}`
+                : 'Shopping cart'
+            }
+            className="relative h-10 w-10 rounded-md inline-flex items-center justify-center text-tide-secondary hover:bg-tide-bg transition-colors"
           >
             <ShoppingBag className="h-5 w-5" />
-          </button>
+            {isAuthenticated && totalQuantity > 0 && (
+              <span
+                data-testid="navbar-cart-count"
+                className="absolute -top-0.5 -right-0.5 min-w-[18px] h-[18px] px-1 rounded-full bg-tide-secondary text-white text-[11px] font-bold inline-flex items-center justify-center leading-none transition-transform duration-200"
+              >
+                {totalQuantity > 99 ? '99+' : totalQuantity}
+              </span>
+            )}
+          </Link>
 
           {isAuthenticated ? (
             <div className="relative ml-1" ref={profileRef}>
@@ -277,16 +292,35 @@ export function Navbar() {
           )}
         </div>
 
-        {/* Mobile Hamburger */}
-        <button
-          type="button"
-          onClick={() => setMobileOpen((prev) => !prev)}
-          aria-label={mobileOpen ? 'Close navigation menu' : 'Open navigation menu'}
-          aria-expanded={mobileOpen}
-          className="md:hidden h-10 w-10 rounded-md inline-flex items-center justify-center text-tide-secondary hover:bg-tide-bg transition-colors"
-        >
-          {mobileOpen ? <X className="h-6 w-6" /> : <Menu className="h-6 w-6" />}
-        </button>
+        {/* Mobile Right Actions (quick Cart badge + Hamburger) */}
+        <div className="flex md:hidden items-center gap-1 shrink-0">
+          <Link
+            to="/cart"
+            onClick={() => setMobileOpen(false)}
+            aria-label={
+              isAuthenticated && totalQuantity > 0
+                ? `Shopping cart, ${totalQuantity} items`
+                : 'Shopping cart'
+            }
+            className="relative h-10 w-10 rounded-md inline-flex items-center justify-center text-tide-secondary hover:bg-tide-bg transition-colors"
+          >
+            <ShoppingBag className="h-5 w-5" />
+            {isAuthenticated && totalQuantity > 0 && (
+              <span className="absolute -top-0.5 -right-0.5 min-w-[18px] h-[18px] px-1 rounded-full bg-tide-secondary text-white text-[11px] font-bold inline-flex items-center justify-center leading-none">
+                {totalQuantity > 99 ? '99+' : totalQuantity}
+              </span>
+            )}
+          </Link>
+          <button
+            type="button"
+            onClick={() => setMobileOpen((prev) => !prev)}
+            aria-label={mobileOpen ? 'Close navigation menu' : 'Open navigation menu'}
+            aria-expanded={mobileOpen}
+            className="h-10 w-10 rounded-md inline-flex items-center justify-center text-tide-secondary hover:bg-tide-bg transition-colors"
+          >
+            {mobileOpen ? <X className="h-6 w-6" /> : <Menu className="h-6 w-6" />}
+          </button>
+        </div>
       </div>
 
       {/* Mobile Drawer */}
@@ -352,24 +386,34 @@ export function Navbar() {
             </div>
 
             <div className="border-t border-tide-border pt-3 flex items-center gap-2">
-              <Button
-                variant="outline"
-                size="sm"
+              <Link
+                to="/wishlist"
+                onClick={() => setMobileOpen(false)}
                 className="flex-1"
-                leftIcon={<Heart className="h-4 w-4" />}
-                onClick={() => notifyPhase5Feature('Wishlist')}
               >
-                Wishlist
-              </Button>
-              <Button
-                variant="outline"
-                size="sm"
+                <Button
+                  variant="outline"
+                  size="sm"
+                  className="w-full"
+                  leftIcon={<Heart className="h-4 w-4" />}
+                >
+                  Wishlist{isAuthenticated && wishlistCount > 0 ? ` (${wishlistCount})` : ''}
+                </Button>
+              </Link>
+              <Link
+                to="/cart"
+                onClick={() => setMobileOpen(false)}
                 className="flex-1"
-                leftIcon={<ShoppingBag className="h-4 w-4" />}
-                onClick={() => notifyPhase5Feature('Cart')}
               >
-                Cart
-              </Button>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  className="w-full"
+                  leftIcon={<ShoppingBag className="h-4 w-4" />}
+                >
+                  Cart{isAuthenticated && totalQuantity > 0 ? ` (${totalQuantity})` : ''}
+                </Button>
+              </Link>
             </div>
 
             <div className="border-t border-tide-border pt-3">
