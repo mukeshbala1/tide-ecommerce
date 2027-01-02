@@ -9,6 +9,7 @@ import { createHealthRouter } from './routes/healthRoutes.js';
 import { createOrderRouter } from './routes/orderRoutes.js';
 import { createPaymentRouter } from './routes/paymentRoutes.js';
 import { createProductRouter } from './routes/productRoutes.js';
+import { createStatsRouter } from './routes/statsRoutes.js';
 import { createUploadRouter } from './routes/uploadRoutes.js';
 import { createUserRouter } from './routes/userRoutes.js';
 import { createWishlistRouter } from './routes/wishlistRoutes.js';
@@ -63,6 +64,7 @@ export function createApp(config, options = {}) {
   app.use('/api/cart', createCartRouter(config));
   app.use('/api/payments', createPaymentRouter(config, options));
   app.use('/api/orders', createOrderRouter(config));
+  app.use('/api/stats', createStatsRouter(config));
   app.use('/api/uploads', createUploadRouter(config));
 
   // 404 and centralized error handling
