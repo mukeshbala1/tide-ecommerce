@@ -1,7 +1,27 @@
-import { User } from '../models/index.js';
+import mongoose from 'mongoose';
+import { SystemGuard, User } from '../models/index.js';
 import { ApiError } from '../utils/ApiError.js';
 import { sendSuccess, toSafeUser } from '../utils/response.js';
 import { escapeRegex } from '../utils/slug.js';
+
+const ADMIN_ROLE_LOCK_ID = 'admin_role_lock';
+
+/**
+ * Ensures the shared serialization guard document exists before entering a transaction
+ * so MongoDB never attempts implicit collection creation inside a multi-doc transaction.
+ */
+async function ensureAdminRoleLockExists() {
+  try {
+    await SystemGuard.updateOne(
+      { _id: ADMIN_ROLE_LOCK_ID },
+      { $setOnInsert: { version: 0 } },
+      { upsert: true }
+    );
+  } catch (err) {
+    // Concurrent upsert on the same _id is harmless
+    if (err?.code !== 11000) throw err;
+  }
+}
 
 /**
  * GET /api/users — Admin only (search, role filter, active filter, pagination).
@@ -67,68 +87,90 @@ export async function getUserById(req, res) {
 
 /**
  * PATCH /api/users/:id/role — Admin only.
- * Enforces last-administrator protection so the platform can never lock itself out.
- * Role changes take effect immediately because `authenticate` re-reads live DB roles.
+ * Serializes ALL role mutations inside a MongoDB replica-set transaction using a shared
+ * `SystemGuard` write-lock document so concurrent demotions of DIFFERENT administrators
+ * cannot bypass last-admin protection via snapshot write skew.
+ * Also revalidates the acting administrator's live role and active status inside the
+ * transaction before committing any mutation.
  */
 export async function updateUserRole(req, res) {
   const targetId = req.params.id;
+  const actorId = req.user._id;
   const { role: nextRole } = req.body;
 
-  const target = await User.findById(targetId).select(
-    'name email role isActive createdAt updatedAt'
-  );
-  if (!target) {
-    throw new ApiError(404, 'User not found', 'USER_NOT_FOUND');
-  }
+  await ensureAdminRoleLockExists();
 
-  if (target.role === nextRole) {
-    return sendSuccess(
-      res,
-      200,
-      { user: toSafeUser(target), unchanged: true },
-      'User already has this role'
-    );
-  }
+  const session = await mongoose.startSession();
+  let updatedUser = null;
+  let unchanged = false;
 
-  // Prevent accidental removal or demotion of the last active administrator
-  if (target.role === 'admin' && nextRole !== 'admin') {
-    const otherActiveAdmins = await User.countDocuments({
-      role: 'admin',
-      isActive: true,
-      _id: { $ne: target._id },
-    });
+  try {
+    await session.withTransaction(async () => {
+      updatedUser = null;
+      unchanged = false;
 
-    if (otherActiveAdmins === 0) {
-      throw new ApiError(
-        409,
-        'Cannot demote the last active administrator account',
-        'LAST_ADMIN_PROTECTED'
+      // 1. Serialize concurrent role changes across all documents via shared guard write
+      await SystemGuard.findOneAndUpdate(
+        { _id: ADMIN_ROLE_LOCK_ID },
+        { $inc: { version: 1 } },
+        { session, returnDocument: 'after' }
       );
-    }
-  }
 
-  const updated = await User.findOneAndUpdate(
-    { _id: target._id, role: target.role },
-    { $set: { role: nextRole } },
-    {
-      returnDocument: 'after',
-      runValidators: true,
-      projection: 'name email role isActive createdAt updatedAt',
-    }
-  );
+      // 2. Revalidate acting administrator inside the serialized transaction
+      const actor = await User.findById(actorId)
+        .select('role isActive')
+        .session(session);
+      if (!actor || !actor.isActive || actor.role !== 'admin') {
+        throw new ApiError(
+          403,
+          'Your administrator privileges are no longer active',
+          'FORBIDDEN_ROLE'
+        );
+      }
 
-  if (!updated) {
-    throw new ApiError(
-      409,
-      'User role was modified concurrently. Please refresh and try again.',
-      'USER_ROLE_CONFLICT'
-    );
+      // 3. Re-read target user inside the serialized transaction
+      const target = await User.findById(targetId)
+        .select('name email role isActive createdAt updatedAt')
+        .session(session);
+      if (!target) {
+        throw new ApiError(404, 'User not found', 'USER_NOT_FOUND');
+      }
+
+      if (target.role === nextRole) {
+        updatedUser = target;
+        unchanged = true;
+        return;
+      }
+
+      // 4. Guarantee at least one active administrator always remains
+      if (target.role === 'admin' && target.isActive && nextRole !== 'admin') {
+        const otherActiveAdmins = await User.countDocuments({
+          role: 'admin',
+          isActive: true,
+          _id: { $ne: target._id },
+        }).session(session);
+
+        if (otherActiveAdmins === 0) {
+          throw new ApiError(
+            409,
+            'Cannot demote the last active administrator account',
+            'LAST_ADMIN_PROTECTED'
+          );
+        }
+      }
+
+      target.role = nextRole;
+      await target.save({ session });
+      updatedUser = target;
+    });
+  } finally {
+    await session.endSession();
   }
 
   return sendSuccess(
     res,
     200,
-    { user: toSafeUser(updated), unchanged: false },
-    `User role updated to ${nextRole}`
+    { user: toSafeUser(updatedUser), unchanged },
+    unchanged ? 'User already has this role' : `User role updated to ${nextRole}`
   );
 }

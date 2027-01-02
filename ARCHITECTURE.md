@@ -173,13 +173,13 @@ tide-ecommerce/
 - `POST /api/payments/razorpay/reconcile/:orderId` — Auth required (owner or `admin`); recovers captured Razorpay payments outside the DB transaction and finalizes inside `session.withTransaction`, keeping `needsReconciliation` accurate on repeated calls
 - `GET /api/orders/mine` — Auth required; paginated order history scoped strictly to `req.user._id`
 - `GET /api/orders/:id` — Auth required; strict owner or `admin` access
-- `GET /api/stats/admin` — Auth (`admin` only); pure MongoDB aggregations (`users`, `products`, `orders`, integer-paise `revenue` separating `fulfilledPaidPaise` vs `reconciliationHoldPaise` and excluding unpaid/failed/refunded, `orderStatusBreakdown`, `revenueTrend`, `recentOrders`, `lowStockProducts`)
-- `GET /api/stats/sales` — Auth (`sales` | `admin`); `$unwind` + seller `$match` scoping metrics strictly to `req.user._id` owned products and line-item snapshots (mixed-seller safe)
+- `GET /api/stats/admin` — Auth (`admin` only); pure MongoDB aggregations (`users`, `products`, `orders`, integer-paise `revenue` separating `fulfilledPaidPaise` vs `reconciliationHoldPaise` and accepting either `signatureVerified` or server-reconciled `gatewayCaptureVerified` while excluding unpaid/failed/refunded, `orderStatusBreakdown`, `revenueTrend`, `recentOrders`, `lowStockProducts`)
+- `GET /api/stats/sales` — Auth (`sales` | `admin`); `$unwind` + seller `$match` scoping metrics strictly to `req.user._id` owned products and authoritatively verified line-item snapshots (mixed-seller safe)
 - `GET /api/users` — Auth (`admin` only); supports `q`, `role`, `isActive`, `page`, `limit` (strips `passwordHash`)
-- `PATCH /api/users/:id/role` — Auth (`admin` only); enforces `409 LAST_ADMIN_PROTECTED` when attempting to demote the sole active admin; live DB role check makes changes effective immediately
+- `PATCH /api/users/:id/role` — Auth (`admin` only); serialized inside a MongoDB replica-set transaction via a shared `SystemGuard` write-lock document, revalidating the acting admin inside the transaction and enforcing `409 LAST_ADMIN_PROTECTED` against concurrent multi-admin demotions
 - `GET /api/orders` — Auth (`admin` only); supports `q` (orderNumber), `paymentStatus`, `orderStatus`, `reconciliation`, `page`, `limit`
 - `GET /api/orders/sales` — Auth (`sales` | `admin`); returns only authenticated seller's line items, `sellerSubtotalPaise`, `sellerUnits`, and broad `shippingRegion` (omits cross-seller totals, other sellers' items, payment IDs, and street/phone data)
-- `PATCH /api/orders/:id/status` — Auth (`admin` only); atomic conditional update enforcing `ORDER_TRANSITIONS`, blocking confirmation/advancement of unpaid or `fulfillmentIssue` orders, and never altering payment amounts or inventory
+- `PATCH /api/orders/:id/status` — Auth (`admin` only); atomic conditional update enforcing forward `ORDER_TRANSITIONS` for authoritatively verified orders (`signatureVerified` or `gatewayCaptureVerified`) with `inventoryDeducted: true` and no `fulfillmentIssue`; rejects unsafe manual cancellation (`409 MANUAL_CANCELLATION_DISABLED`) until verified gateway cancel/refund workflows exist
 
 ### Cloudinary Upload Architecture
 1. Browser validates MIME (`image/jpeg`, `image/png`, `image/webp`) and file size (≤ 5 MB).

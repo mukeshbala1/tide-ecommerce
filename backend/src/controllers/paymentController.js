@@ -49,6 +49,8 @@ export function toOrderDto(doc) {
       razorpayOrderId: json.payment?.razorpayOrderId || '',
       razorpayPaymentId: json.payment?.razorpayPaymentId || '',
       signatureVerified: Boolean(json.payment?.signatureVerified),
+      gatewayCaptureVerified: Boolean(json.payment?.gatewayCaptureVerified),
+      verificationSource: json.payment?.verificationSource || '',
       verifiedAt: json.payment?.verifiedAt || null,
       method: json.payment?.method || '',
       failureReason: json.payment?.failureReason || '',
@@ -106,6 +108,8 @@ async function finalizeCapturedOrderInTransaction({
   orderId,
   paymentInfo,
   signatureVerified,
+  gatewayCaptureVerified = false,
+  verificationSource = '',
   testHooks = null,
 }) {
   const session = await mongoose.startSession();
@@ -202,6 +206,8 @@ async function finalizeCapturedOrderInTransaction({
         fresh.fulfillmentIssue = 'insufficient_stock_after_capture';
         fresh.payment.razorpayPaymentId = paymentInfo.id;
         fresh.payment.signatureVerified = Boolean(signatureVerified);
+        fresh.payment.gatewayCaptureVerified = Boolean(gatewayCaptureVerified);
+        fresh.payment.verificationSource = verificationSource || '';
         fresh.payment.verifiedAt = new Date();
         fresh.payment.capturedAmountPaise = paymentInfo.amount;
         fresh.payment.method = paymentInfo.method || '';
@@ -238,6 +244,8 @@ async function finalizeCapturedOrderInTransaction({
       fresh.fulfillmentIssue = '';
       fresh.payment.razorpayPaymentId = paymentInfo.id;
       fresh.payment.signatureVerified = Boolean(signatureVerified);
+      fresh.payment.gatewayCaptureVerified = Boolean(gatewayCaptureVerified);
+      fresh.payment.verificationSource = verificationSource || '';
       fresh.payment.verifiedAt = new Date();
       fresh.payment.capturedAmountPaise = paymentInfo.amount;
       fresh.payment.method = paymentInfo.method || '';
@@ -721,6 +729,8 @@ export function createPaymentController(
       orderId: order._id,
       paymentInfo,
       signatureVerified: true,
+      gatewayCaptureVerified: true,
+      verificationSource: 'hmac_signature',
       testHooks,
     });
 
@@ -875,6 +885,8 @@ export function createPaymentController(
       orderId: order._id,
       paymentInfo: captured,
       signatureVerified: false, // Server-to-server authoritative Razorpay fetch
+      gatewayCaptureVerified: true,
+      verificationSource: 'razorpay_api_reconcile',
       testHooks,
     });
 

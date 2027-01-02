@@ -103,6 +103,15 @@ const paymentDetailsSchema = new mongoose.Schema(
       type: Boolean,
       default: false,
     },
+    gatewayCaptureVerified: {
+      type: Boolean,
+      default: false,
+    },
+    verificationSource: {
+      type: String,
+      enum: ['', 'hmac_signature', 'razorpay_api_reconcile'],
+      default: '',
+    },
     verifiedAt: {
       type: Date,
       default: null,

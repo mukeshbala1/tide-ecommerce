@@ -46,6 +46,47 @@ export function assertPaymentTransition(from, to, { refundVerified = false } = {
 }
 
 /**
+ * Returns true strictly when an order is marked paid AND has authoritative proof:
+ * either verified client HMAC SHA-256 signature OR server-to-server Razorpay API
+ * capture verification (validating status, order ID, amount, and currency).
+ */
+export function isOrderPaymentVerified(order) {
+  return (
+    order?.paymentStatus === 'paid' &&
+    Boolean(
+      order?.payment?.signatureVerified === true ||
+        order?.payment?.gatewayCaptureVerified === true
+    )
+  );
+}
+
+/**
+ * Reusable MongoDB aggregation boolean expression matching authoritative paid verification.
+ */
+export const VERIFIED_PAYMENT_MONGO_EXPR = Object.freeze({
+  $and: [
+    { $eq: ['$paymentStatus', 'paid'] },
+    {
+      $or: [
+        { $eq: ['$payment.signatureVerified', true] },
+        { $eq: ['$payment.gatewayCaptureVerified', true] },
+      ],
+    },
+  ],
+});
+
+/**
+ * Reusable MongoDB $match filter matching authoritative paid verification.
+ */
+export const VERIFIED_PAYMENT_MATCH = Object.freeze({
+  paymentStatus: 'paid',
+  $or: [
+    { 'payment.signatureVerified': true },
+    { 'payment.gatewayCaptureVerified': true },
+  ],
+});
+
+/**
  * Guards order fulfillment transitions.
  * Orders with an unresolved `fulfillmentIssue` cannot move to `confirmed` automatically.
  */

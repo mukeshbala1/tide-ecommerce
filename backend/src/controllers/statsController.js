@@ -1,5 +1,9 @@
 import { Order, Product, User } from '../models/index.js';
 import { ORDER_STATUSES } from '../models/Order.js';
+import {
+  VERIFIED_PAYMENT_MATCH,
+  VERIFIED_PAYMENT_MONGO_EXPR,
+} from '../utils/orderTransitions.js';
 import { sendSuccess } from '../utils/response.js';
 import { toSellerOrderDto } from './orderController.js';
 import { toOrderDto } from './paymentController.js';
@@ -118,16 +122,7 @@ export async function getAdminStats(_req, res) {
           },
           verifiedPaidPaise: {
             $sum: {
-              $cond: [
-                {
-                  $and: [
-                    { $eq: ['$paymentStatus', 'paid'] },
-                    { $eq: ['$payment.signatureVerified', true] },
-                  ],
-                },
-                '$totalAmountPaise',
-                0,
-              ],
+              $cond: [VERIFIED_PAYMENT_MONGO_EXPR, '$totalAmountPaise', 0],
             },
           },
           fulfilledPaidPaise: {
@@ -135,8 +130,7 @@ export async function getAdminStats(_req, res) {
               $cond: [
                 {
                   $and: [
-                    { $eq: ['$paymentStatus', 'paid'] },
-                    { $eq: ['$payment.signatureVerified', true] },
+                    VERIFIED_PAYMENT_MONGO_EXPR,
                     { $eq: ['$fulfillmentIssue', ''] },
                   ],
                 },
@@ -150,8 +144,7 @@ export async function getAdminStats(_req, res) {
               $cond: [
                 {
                   $and: [
-                    { $eq: ['$paymentStatus', 'paid'] },
-                    { $eq: ['$payment.signatureVerified', true] },
+                    VERIFIED_PAYMENT_MONGO_EXPR,
                     { $ne: ['$fulfillmentIssue', ''] },
                   ],
                 },
@@ -175,8 +168,7 @@ export async function getAdminStats(_req, res) {
     Order.aggregate([
       {
         $match: {
-          paymentStatus: 'paid',
-          'payment.signatureVerified': true,
+          ...VERIFIED_PAYMENT_MATCH,
           createdAt: { $gte: thirtyDaysAgo },
         },
       },
@@ -394,8 +386,7 @@ export async function getSalesStats(req, res) {
       {
         $match: {
           'items.owner': sellerId,
-          paymentStatus: 'paid',
-          'payment.signatureVerified': true,
+          ...VERIFIED_PAYMENT_MATCH,
         },
       },
       { $unwind: '$items' },
@@ -430,8 +421,7 @@ export async function getSalesStats(req, res) {
       {
         $match: {
           'items.owner': sellerId,
-          paymentStatus: 'paid',
-          'payment.signatureVerified': true,
+          ...VERIFIED_PAYMENT_MATCH,
           createdAt: { $gte: thirtyDaysAgo },
         },
       },

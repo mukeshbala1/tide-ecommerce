@@ -2,6 +2,7 @@ import { Order } from '../models/index.js';
 import { ApiError } from '../utils/ApiError.js';
 import {
   assertOrderTransition,
+  isOrderPaymentVerified,
   ORDER_TRANSITIONS,
 } from '../utils/orderTransitions.js';
 import { sendSuccess } from '../utils/response.js';
@@ -48,7 +49,7 @@ export function toSellerOrderDto(doc, sellerIdStr) {
       postalCode: json.shippingAddress?.postalCode || '',
     },
     paymentStatus: json.paymentStatus,
-    paymentVerified: Boolean(json.payment?.signatureVerified),
+    paymentVerified: isOrderPaymentVerified(json),
     orderStatus: json.orderStatus,
     needsReconciliation:
       json.paymentStatus === 'paid' && Boolean(json.fulfillmentIssue),
@@ -78,21 +79,19 @@ function toAdminOrderDto(doc) {
 }
 
 /**
- * Computes valid fulfillment statuses an Admin may transition this order to right now.
- * Prevents fabricating confirmations for unpaid or reconciliation-flagged orders.
+ * Computes valid forward fulfillment statuses an Admin may transition this order to.
+ * Manual cancellation is intentionally disabled until gateway cancellation & refund
+ * verification exist, preventing stranded captured payments or unsafe stock handling.
  */
 function getAllowedAdminNextStatuses(order) {
   const raw = ORDER_TRANSITIONS[order.orderStatus] || [];
   const hasUnresolvedIssue = Boolean(order.fulfillmentIssue);
   const verifiedPaid =
-    order.paymentStatus === 'paid' &&
-    Boolean(order.payment?.signatureVerified) &&
-    Boolean(order.inventoryDeducted);
+    isOrderPaymentVerified(order) && Boolean(order.inventoryDeducted);
 
   return raw.filter((candidate) => {
     if (candidate === order.orderStatus) return false;
-    if (candidate === 'cancelled') return true;
-    // confirmed / processing / shipped / delivered require verified payment, deducted stock, no issue
+    if (candidate === 'cancelled') return false;
     if (hasUnresolvedIssue || !verifiedPaid) return false;
     return true;
   });
@@ -227,31 +226,34 @@ export async function updateOrderStatus(req, res) {
     );
   }
 
+  // Reject unsafe manual cancellation until verified gateway cancel/refund flow exists
+  if (nextStatus === 'cancelled') {
+    throw new ApiError(
+      409,
+      'Manual order cancellation is disabled until verified gateway cancellation and refund workflows are available',
+      'MANUAL_CANCELLATION_DISABLED'
+    );
+  }
+
   // Enforce transition graph + unresolved fulfillmentIssue guard
   assertOrderTransition(order.orderStatus, nextStatus, {
     fulfillmentIssue: order.fulfillmentIssue,
   });
 
   // Never allow manual advancement of unpaid, unverified, or inventory-shortfall orders
-  if (nextStatus !== 'cancelled') {
-    if (order.fulfillmentIssue) {
-      throw new ApiError(
-        409,
-        'Order has an unresolved fulfillment issue and cannot advance until reconciliation is resolved',
-        'UNRESOLVED_FULFILLMENT_ISSUE'
-      );
-    }
-    if (
-      order.paymentStatus !== 'paid' ||
-      !order.payment?.signatureVerified ||
-      !order.inventoryDeducted
-    ) {
-      throw new ApiError(
-        409,
-        'Only verified paid orders with confirmed inventory deduction can advance in fulfillment',
-        'PAYMENT_VERIFICATION_REQUIRED'
-      );
-    }
+  if (order.fulfillmentIssue) {
+    throw new ApiError(
+      409,
+      'Order has an unresolved fulfillment issue and cannot advance until reconciliation is resolved',
+      'UNRESOLVED_FULFILLMENT_ISSUE'
+    );
+  }
+  if (!isOrderPaymentVerified(order) || !order.inventoryDeducted) {
+    throw new ApiError(
+      409,
+      'Only authoritatively verified paid orders with confirmed inventory deduction can advance in fulfillment',
+      'PAYMENT_VERIFICATION_REQUIRED'
+    );
   }
 
   const updated = await Order.findOneAndUpdate(

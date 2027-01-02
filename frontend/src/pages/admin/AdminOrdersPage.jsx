@@ -310,6 +310,13 @@ export function AdminOrdersPage() {
                       HMAC Verified
                     </span>
                   )}
+                  {!selectedOrder.payment?.signatureVerified &&
+                    selectedOrder.payment?.gatewayCaptureVerified && (
+                      <span className="inline-flex items-center gap-1 text-caption font-medium text-tide-secondary">
+                        <ShieldCheck className="h-3.5 w-3.5 text-tide-accent-hover" />
+                        Gateway Capture Verified
+                      </span>
+                    )}
                 </div>
                 <p className="text-caption text-tide-muted">
                   Method: <span className="text-tide-text capitalize">{selectedOrder.payment?.method || '—'}</span>
@@ -404,7 +411,7 @@ export function AdminOrdersPage() {
                   {selectedOrder.allowedNextStatuses.map((nextStatus) => (
                     <Button
                       key={nextStatus}
-                      variant={nextStatus === 'cancelled' ? 'danger' : 'primary'}
+                      variant="primary"
                       size="sm"
                       loading={updatingStatus}
                       onClick={() => handleStatusUpdate(selectedOrder, nextStatus)}
@@ -416,9 +423,12 @@ export function AdminOrdersPage() {
                 </div>
               ) : (
                 <p className="text-caption text-tide-muted">
-                  No further status transitions are currently permitted for this order state.
+                  No forward fulfillment transitions are currently permitted for this order state.
                 </p>
               )}
+              <p className="text-caption text-tide-muted">
+                Manual cancellation is disabled until gateway cancellation and refund verification are integrated.
+              </p>
             </div>
           </div>
         )}

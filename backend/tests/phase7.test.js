@@ -2,11 +2,11 @@ import assert from 'node:assert/strict';
 import { after, before, beforeEach, describe, it } from 'node:test';
 import bcrypt from 'bcrypt';
 import request from 'supertest';
-import { MongoMemoryServer } from 'mongodb-memory-server';
+import { MongoMemoryReplSet } from 'mongodb-memory-server';
 
 import { createApp } from '../src/app.js';
 import { connectDatabase, disconnectDatabase } from '../src/config/db.js';
-import { Order, Product, User } from '../src/models/index.js';
+import { Cart, Order, Product, SystemGuard, User } from '../src/models/index.js';
 import { signAccessToken } from '../src/utils/jwt.js';
 
 const TEST_CONFIG = {
@@ -41,8 +41,33 @@ const ADDRESS = {
   postalCode: '600001',
 };
 
-let mongoServer;
+let replSet;
 let app;
+let mockRzp;
+
+function createMockRazorpay() {
+  const payments = new Map();
+  return {
+    _reset() {
+      payments.clear();
+    },
+    _seedPayment(payment) {
+      payments.set(payment.id, payment);
+    },
+    orders: {
+      async fetchPayments(orderId) {
+        return {
+          items: Array.from(payments.values()).filter((p) => p.order_id === orderId),
+        };
+      },
+    },
+    payments: {
+      async fetch(id) {
+        return payments.get(id);
+      },
+    },
+  };
+}
 
 async function createUser(role, email, name = 'Test User', isActive = true) {
   const passwordHash = await bcrypt.hash('Password123', TEST_CONFIG.bcryptSaltRounds);
@@ -104,20 +129,34 @@ async function createOrder(userId, items, overrides = {}) {
 }
 
 before(async () => {
-  mongoServer = await MongoMemoryServer.create();
-  TEST_CONFIG.mongoUri = mongoServer.getUri();
+  replSet = await MongoMemoryReplSet.create({ replSet: { count: 1 } });
+  TEST_CONFIG.mongoUri = replSet.getUri();
   await connectDatabase(TEST_CONFIG.mongoUri, { autoIndex: true });
-  await Promise.all([User.syncIndexes(), Product.syncIndexes(), Order.syncIndexes()]);
-  app = createApp(TEST_CONFIG);
+  await Promise.all([
+    User.syncIndexes(),
+    Product.syncIndexes(),
+    Cart.syncIndexes(),
+    Order.syncIndexes(),
+    SystemGuard.syncIndexes(),
+  ]);
+  mockRzp = createMockRazorpay();
+  app = createApp(TEST_CONFIG, { razorpayClient: mockRzp });
 });
 
 beforeEach(async () => {
-  await Promise.all([User.deleteMany({}), Product.deleteMany({}), Order.deleteMany({})]);
+  mockRzp._reset();
+  await Promise.all([
+    User.deleteMany({}),
+    Product.deleteMany({}),
+    Cart.deleteMany({}),
+    Order.deleteMany({}),
+    SystemGuard.deleteMany({}),
+  ]);
 });
 
 after(async () => {
   await disconnectDatabase();
-  if (mongoServer) await mongoServer.stop();
+  if (replSet) await replSet.stop();
 });
 
 describe('Phase 7 Dashboard RBAC & Empty Datasets', () => {
@@ -441,18 +480,182 @@ describe('Phase 7 User Role Management & Safe Order Status Transitions', () => {
       assert.equal(r.body.data.order.paymentStatus, 'paid');
     }
 
-    // Cannot cancel delivered order
-    assert.equal(
-      (
-        await request(app)
-          .patch(`/api/orders/${paid._id}/status`)
-          .set('Authorization', `Bearer ${adminToken}`)
-          .send({ orderStatus: 'cancelled' })
-      ).status,
-      409
-    );
+    // Cannot cancel delivered order — manual cancellation is disabled globally
+    const cancelDelivered = await request(app)
+      .patch(`/api/orders/${paid._id}/status`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ orderStatus: 'cancelled' });
+    assert.equal(cancelDelivered.status, 409);
+    assert.equal(cancelDelivered.body.error.code, 'MANUAL_CANCELLATION_DISABLED');
+
+    // Manual cancellation ALSO blocked on pending unpaid order (prevents stranded delayed capture)
+    const cancelPending = await request(app)
+      .patch(`/api/orders/${unpaid._id}/status`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ orderStatus: 'cancelled' });
+    assert.equal(cancelPending.status, 409);
+    assert.equal(cancelPending.body.error.code, 'MANUAL_CANCELLATION_DISABLED');
+
+    // allowedNextStatuses never exposes 'cancelled'
+    const adminList = (
+      await request(app).get('/api/orders').set('Authorization', `Bearer ${adminToken}`)
+    ).body.data.orders;
+    assert.ok(adminList.every((o) => !o.allowedNextStatuses.includes('cancelled')));
 
     // Stock remained strictly untouched
     assert.equal((await Product.findById(prod._id)).stock, 7);
+  });
+
+  it('prevents simultaneous demotions of different administrators via serialized replica-set transaction', async () => {
+    const adminA = await createUser('admin', 'race-admin-a@tide.test', 'Admin A');
+    const adminB = await createUser('admin', 'race-admin-b@tide.test', 'Admin B');
+    const tokenA = signAccessToken(adminA, TEST_CONFIG);
+    const tokenB = signAccessToken(adminB, TEST_CONFIG);
+
+    // Admin A demotes Admin B at the exact same moment Admin B demotes Admin A
+    const [resA, resB] = await Promise.all([
+      request(app)
+        .patch(`/api/users/${adminB._id}/role`)
+        .set('Authorization', `Bearer ${tokenA}`)
+        .send({ role: 'user' }),
+      request(app)
+        .patch(`/api/users/${adminA._id}/role`)
+        .set('Authorization', `Bearer ${tokenB}`)
+        .send({ role: 'user' }),
+    ]);
+
+    const statuses = [resA.status, resB.status];
+    assert.equal(
+      statuses.filter((s) => s === 200).length,
+      1,
+      `Expected exactly 1 demotion to succeed, got ${statuses}`
+    );
+    const blocked = [resA, resB].find((r) => r.status !== 200);
+    assert.ok(
+      blocked.status === 409 || blocked.status === 403,
+      `Expected losing concurrent demotion to return 409 or 403, got ${blocked.status}`
+    );
+
+    const remainingAdmins = await User.countDocuments({ role: 'admin', isActive: true });
+    assert.equal(remainingAdmins, 1, 'Exactly one active administrator MUST remain');
+  });
+
+  it('recognizes server-reconciled captured payments in revenue & fulfillment while excluding unverified records', async () => {
+    const admin = await createUser('admin', 'rec-admin@tide.test', 'Rec Admin');
+    const sales = await createUser('sales', 'rec-sales@tide.test', 'Rec Seller');
+    const buyer = await createUser('user', 'rec-buyer@tide.test', 'Rec Buyer');
+    const prod = await createProduct(sales._id, { pricePaise: 450000, stock: 6 });
+
+    await Cart.create({
+      user: buyer._id,
+      items: [{ product: prod._id, quantity: 2 }],
+    });
+
+    // Pending order whose client callback was interrupted (no HMAC signature)
+    const pendingOrd = await createOrder(
+      buyer._id,
+      [
+        {
+          product: prod._id,
+          owner: sales._id,
+          nameSnapshot: prod.name,
+          unitPricePaise: 450000,
+          quantity: 2,
+        },
+      ],
+      { paymentStatus: 'pending', orderStatus: 'pending', inventoryDeducted: false }
+    );
+
+    // Unverified historical/spoofed paid record (neither signatureVerified nor gatewayCaptureVerified)
+    const unverifiedOrd = await createOrder(
+      buyer._id,
+      [
+        {
+          product: prod._id,
+          owner: sales._id,
+          nameSnapshot: prod.name,
+          unitPricePaise: 450000,
+          quantity: 1,
+        },
+      ],
+      {
+        paymentStatus: 'paid',
+        orderStatus: 'pending',
+        inventoryDeducted: true,
+        payment: {
+          razorpayOrderId: 'order_unverified_1',
+          razorpayPaymentId: 'pay_unverified_1',
+          signatureVerified: false,
+          gatewayCaptureVerified: false,
+          verificationSource: '',
+        },
+      }
+    );
+
+    const buyerToken = signAccessToken(buyer, TEST_CONFIG);
+    const salesToken = signAccessToken(sales, TEST_CONFIG);
+    const adminToken = signAccessToken(admin, TEST_CONFIG);
+
+    // Seed authoritative captured payment on Razorpay mock
+    mockRzp._seedPayment({
+      id: 'pay_rec_auth_99',
+      order_id: pendingOrd.payment.razorpayOrderId,
+      amount: 900000,
+      currency: 'INR',
+      status: 'captured',
+      method: 'upi',
+    });
+
+    // Reconcile server-side (signatureVerified MUST remain false, gatewayCaptureVerified MUST become true)
+    const recRes = await request(app)
+      .post(`/api/payments/razorpay/reconcile/${pendingOrd._id}`)
+      .set('Authorization', `Bearer ${buyerToken}`);
+    assert.equal(recRes.status, 200);
+    assert.equal(recRes.body.data.reconciled, true);
+    assert.equal(recRes.body.data.order.payment.signatureVerified, false);
+    assert.equal(recRes.body.data.order.payment.gatewayCaptureVerified, true);
+    assert.equal(recRes.body.data.order.payment.verificationSource, 'razorpay_api_reconcile');
+    assert.equal(recRes.body.data.order.inventoryDeducted, true);
+    assert.equal((await Product.findById(prod._id)).stock, 4);
+    assert.equal((await Cart.findOne({ user: buyer._id })).items.length, 0);
+
+    // Both Admin & Sales revenue include ONLY the reconciled 900000 paise (NOT the unverified 450000!)
+    const aStats = (await request(app).get('/api/stats/admin').set('Authorization', `Bearer ${adminToken}`)).body.data;
+    assert.equal(aStats.revenue.verifiedPaidPaise, 900000);
+    assert.equal(aStats.revenue.fulfilledPaidPaise, 900000);
+
+    const sStats = (await request(app).get('/api/stats/sales').set('Authorization', `Bearer ${salesToken}`)).body.data;
+    assert.equal(sStats.sales.verifiedPaidRevenuePaise, 900000);
+    assert.equal(sStats.sales.unitsSold, 2);
+
+    // Reconciled order CAN advance forward concurrently (exactly once)
+    const [t1, t2] = await Promise.all([
+      request(app)
+        .patch(`/api/orders/${pendingOrd._id}/status`)
+        .set('Authorization', `Bearer ${adminToken}`)
+        .send({ orderStatus: 'processing' }),
+      request(app)
+        .patch(`/api/orders/${pendingOrd._id}/status`)
+        .set('Authorization', `Bearer ${adminToken}`)
+        .send({ orderStatus: 'processing' }),
+    ]);
+    const statuses = [t1.status, t2.status];
+    assert.equal(statuses.filter((s) => s === 200).length >= 1, true);
+    assert.ok(
+      [t1, t2].every(
+        (r) => r.status === 200 || (r.status === 409 && r.body.error.code === 'ORDER_STATUS_CONFLICT')
+      ),
+      `Unexpected concurrent transition statuses: ${statuses}`
+    );
+    assert.equal((await Order.findById(pendingOrd._id)).orderStatus, 'processing');
+    assert.equal((await Product.findById(prod._id)).stock, 4);
+
+    // Unverified paid order MUST stay blocked from fulfillment
+    const blockedUnverified = await request(app)
+      .patch(`/api/orders/${unverifiedOrd._id}/status`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ orderStatus: 'confirmed' });
+    assert.equal(blockedUnverified.status, 409);
+    assert.equal(blockedUnverified.body.error.code, 'PAYMENT_VERIFICATION_REQUIRED');
   });
 });
